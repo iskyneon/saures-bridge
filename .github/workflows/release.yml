@@ -1,0 +1,39 @@
+name: Test and release
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y python3-requests python3-qrcode
+      - run: /usr/bin/python3 -B -m unittest -v
+      - run: bash -n bootstrap.sh && bash -n install.sh && sh -n sauresctl
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]]
+          if gh release view "v$version" >/dev/null 2>&1; then exit 0; fi
+          git archive --prefix=saures-bridge/ --format=tar.gz -o saures-bridge.tar.gz HEAD
+          sha256sum saures-bridge.tar.gz > SHA256SUMS
+          flags=()
+          if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "v$version" --target "$GITHUB_SHA" "${flags[@]}" --title "SAURES Bridge $version" --notes-file CHANGELOG.md saures-bridge.tar.gz SHA256SUMS

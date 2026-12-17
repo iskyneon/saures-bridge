@@ -1,0 +1,9 @@
+[Unit]
+Description=Monthly readings, Moscow time
+
+[Timer]
+OnCalendar=*-*-20..24 12:00:00 Europe/Moscow
+Persistent=true
+
+[Install]
+WantedBy=timers.target

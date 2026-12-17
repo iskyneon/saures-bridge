@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+if [ "${1:-}" = update ]; then exec bash /opt/saures-bridge/bootstrap.sh; fi
+cd /var/lib/saures-bridge
+exec runuser -u saures-bridge -- /usr/bin/python3 -B /opt/saures-bridge/bridge.py "$@"

@@ -1,0 +1,17 @@
+[Unit]
+Description=SAURES monthly readings
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=saures-bridge
+WorkingDirectory=/var/lib/saures-bridge
+ExecStart=/usr/bin/python3 -B /opt/saures-bridge/bridge.py send
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/saures-bridge
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=10min

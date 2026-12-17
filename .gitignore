@@ -10,3 +10,4 @@ cookies*.json
 *.pem
 .venv/
 state/
+notify.txt

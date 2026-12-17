@@ -1,0 +1,13 @@
+{
+ "enabled": false,
+ "saures": {"email":"","password":""},
+ "mes": {"login":"","password":""},
+ "objects": [],
+ "routes": [
+  {"portal":"mos","object":101,"account":"PLACE","counter":"COLD","kind":"ХВС","meter":11,"sn":"A11","type":1,"unit":"м³","count":1,"indices":[0],"limit":30},
+  {"portal":"mos","object":101,"account":"PLACE","counter":"HOT","kind":"ГВС","meter":12,"sn":"A12","type":2,"unit":"м³","count":1,"indices":[0],"limit":30},
+  {"portal":"mos","object":101,"account":"PLACE","counter":"HEAT","kind":"Отопление","meter":13,"sn":"A13","type":13,"unit":"Гкал","count":1,"indices":[0],"limit":5,"heat_verified":false},
+  {"portal":"mes","object":101,"account":"LS1","provider":"Мосэнергосбыт","meter":14,"sn":"A14","type":8,"unit":"кВт⋅ч","count":3,"indices":[0,1,2],"limit":800},
+  {"portal":"mes","object":202,"account":"LS2","provider":"Мосэнергосбыт","meter":25,"sn":"B25","type":8,"unit":"кВт⋅ч","count":1,"indices":[0],"limit":800}
+ ]
+}
