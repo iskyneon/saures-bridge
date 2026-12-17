@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.db*
+*.lock
+*.tmp
+.env*
+*.log
+config*.json
+cookies*.json
+*.pem
+.venv/
+state/
