@@ -1048,3 +1048,26 @@ class MosRuClient:
         if not isinstance(payload,(list,dict)):
             raise MosRuApiError("device · непредвиденная структура")
         return payload
+
+    def submit_utility_heat(self, place, device_id, indication, period):
+        """One application only. No POST retries, no redirects, no deletes."""
+        value=Decimal(str(indication))
+        if (not place.get("flat") or not place.get("paycode") or not device_id or
+                not value.is_finite() or not 0<=value<10**9 or
+                value!=value.quantize(Decimal("0.001")) or period!=_period_end_of_month()):
+            raise MosRuApiError("Проверьте квартиру, прибор, период и точность Гкал")
+        application={"flat":str(place["flat"]),"payer_code":str(place["paycode"]),
+                     "items":[{"device_id":str(device_id),"indication":float(value),"period":period}]}
+        res=self._session.post(_DEVICE_URL+"/indication/application",json=application,
+            headers={"Accept":"application/json","Content-Type":"application/json",
+                     "Origin":"https://www.mos.ru","Referer":_SERVICE_PAGE_URL},
+            timeout=_TIMEOUT,allow_redirects=False)
+        if res.status_code not in (200,201,202,204):
+            raise MosRuApiError(f"Отопление · HTTP {res.status_code} · проверьте историю mos.ru")
+        if res.content:
+            try:
+                reply=res.json()
+            except ValueError:
+                raise MosRuApiError("Ответ по теплу не JSON, сверьте кабинет")
+            if not isinstance(reply,dict) or reply.get("errors") or reply.get("code")!="SUCCESS":
+                raise MosRuApiError("Нет подтверждения заявки, сверьте кабинет")

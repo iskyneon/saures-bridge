@@ -158,3 +158,33 @@ def recover(cfg):
             object=obj,meter=m["meter_id"],sn=str(m["sn"]),type=8,unit=m["unit"],
             count=len(vals),indices=list(range(len(vals))),limit=800))
     finish(cfg,proposals)
+
+def setup_heat(cfg):
+    """Bind the primary utility service without changing existing meters."""
+    from report import heat_line,utility_history
+    from bridge import now,only
+    check(not cfg.get("enabled"),"Сначала sauresctl pause")
+    validate(cfg)
+    check(not any(r["type"]==13 for r in cfg["routes"]),"Тепло уже привязано. Выполните sauresctl check")
+    account=only(set(r["account"] for r in cfg["routes"] if r["portal"]=="mos"))
+    obj=cfg["objects"][0]
+    meters=Saures(cfg).meters(obj)
+    m=only(m for _,m in meters if m["type"]["number"]==13)
+    c=mos()
+    p=only(x for x in c.list_places() if x["user_place_id"]==account)
+    data=c.read_service_counters(p)
+    save("cookies.json",c.get_session_cookies())
+    print(heat_line(data,p,meters,now().strftime("%Y-%m")))
+    d,_=utility_history(data,p,str(m["sn"]))
+    check(d.get("inspection_status")=="OK","Проверьте поверку прибора")
+    print("Квартира",p["flat"],"· прибор",m["sn"],"· Гкал · поверка",d.get("inspection_date"))
+    print("Формат отправки основан на клиенте для воды. Приём тепла пока не проверен.")
+    if not confirm("Добавить отопление к будущим отправкам после общего включения?"):
+        print("Без изменений")
+        return
+    r=route(obj,m,"mos",account,kind="Отопление",counter=str(d["id"]),
+            backend="utility",flat=str(p["flat"]),payer_code=str(p["paycode"]),heat_verified=True)
+    cfg["routes"].append(r)
+    validate(cfg)
+    save("config.json",cfg)
+    print("Тепло добавлено. Отправка отключена. Выполните sauresctl check")

@@ -237,6 +237,11 @@ def validate(cfg):
     check(len({r["account"] for r in routes if r["portal"]=="mos"})<=1,"Допускается только одна квартира mos.ru")
     seen=set()
     for r in routes:
+        if "backend" in r:
+            check(r["backend"]=="utility" and r["type"]==13 and r["portal"]=="mos"
+                  and r.get("payer_code") and r.get("flat") and r["indices"]==[0]
+                  and r["count"]==1 and r["unit"].lower()=="гкал" and r.get("heat_verified") is True,
+                  "Проверьте привязку отопления")
         idx=r["indices"]
         check(1<=len(idx)<=3 and len(idx)==len(set(idx)) and all(type(i)==int and 0<=i<r["count"] for i in idx),"Индексы")
         if r["portal"]=="mos":
@@ -248,8 +253,28 @@ def validate(cfg):
             check(key not in seen,"Повторная привязка")
             seen.add(key)
 
+def utility_remote(client,r):
+    from report import utility_history
+    p=only(x for x in client.list_places() if x["user_place_id"]==r["account"])
+    check(str(p["flat"])==r["flat"] and str(p["paycode"])==r["payer_code"],"Изменились реквизиты квартиры")
+    d,hist=utility_history(client.read_service_counters(p),p,r["sn"])
+    check(str(d["id"])==r["counter"],"Изменился ID теплосчётчика")
+    current=now().strftime("%Y-%m")
+    check(hist,"Нет истории тепла")
+    if current in hist:
+        return current+"-01",[hist[current]],True,p
+    check(max(hist)<current,"Есть будущая запись тепла, нужна сверка")
+    check(d.get("inspection_status")=="OK","Проверьте поверку")
+    if d.get("inspection_date"):
+        check(str(d["inspection_date"])[:10]>=now().date().isoformat(),"Поверка истекла")
+    fields=("readonly","read_only","blocked")
+    locked=any(d.get(k) is True for k in fields) or d.get("enable_transfer") is False
+    return max(hist)+"-01",[hist[max(hist)]],locked,p
+
 def remote(client,r):
     acc=r["account"]
+    if r.get("backend")=="utility":
+        return utility_remote(client,r)
     if r["portal"]=="mos":
         d=client.get_device_info(acc)[r["counter"]]
         check(str(d["number"])==r["sn"] and d["type"]==r["kind"],"Не совпадает счётчик mos.ru")
@@ -266,33 +291,48 @@ def run_route(db, source, client, r, send):
     t=now()
     month=t.strftime("%Y-%m")
     key=json.dumps([month,r["portal"],r["account"],r.get("counter") if r["portal"]=="mos" else ""])
-    row=db.execute("select state from journal where k=?",(key,)).fetchone()
+    utility=r.get("backend")=="utility"
+    if utility and t.month in (6,7,8):
+        return "Летний период, передача тепла пропущена"
+    row=db.execute("select state,vals from journal where k=?",(key,)).fetchone()
     if row and row[0]=="confirmed":
         return "Уже подтверждено"
     vals=values(r,source.meters(r["object"]))
     period,old,locked,a=remote(client,r)
     prev=datetime.fromisoformat(str(period).replace("Z","+00:00")).strftime("%Y-%m")
     prior=[Decimal(str(v)) for v in old]
+    if row and utility and prev==month and prior==[Decimal(str(v)) for v in json.loads(row[1])]:
+        if send:
+            with db:
+                db.execute("update journal set state='confirmed' where k=?",(key,))
+        return "Ранее отправленное показание найдено в истории, повтор не нужен"
     if row:
         raise Stop("Неясный результат прошлой попытки. Сверьте журнал и кабинет")
     display="["+", ".join(map(str,vals))+"]"
     if prev==month:
         note="В кабинете уже есть запись за месяц, пропуск"
         if not send:
-            note+=f" · кабинет {old} · расчёт {display}"
+            note+=f" · кабинет [{', '.join(map(str,old))}] · расчёт {display}"
             if any(Decimal(v)<p for v,p in zip(vals,prior)):
                 note+=" · показание ниже принятого, проверьте перед следующим периодом"
         return note
     check(prev==(t.replace(day=1)-timedelta(days=1)).strftime("%Y-%m"),"Нет записи за прошлый месяц")
     check(not locked,"Приём закрыт")
     check(all(0<=Decimal(v)-p<=r["limit"] for v,p in zip(vals,prior)),"Расход отрицательный или выше лимита")
+    if utility:
+        v=Decimal(vals[0])
+        check(v==v.quantize(Decimal("0.001")),"Показание тепла точнее 0,001 Гкал")
     if not send:
-        return f"Проверка {old} → {display}"
+        return f"Проверка [{', '.join(map(str,old))}] → {display}"
     if r["type"]==13:
         check(r.get("heat_verified") is True,"Тепло выключено до сверки прибора и единиц")
     with db:
         db.execute("insert into journal values(?,?,?)",(key,"pending",json.dumps(vals)))
-    if r["portal"]=="mos":
+    if utility:
+        import calendar
+        period=t.date().replace(day=calendar.monthrange(t.year,t.month)[1]).isoformat()
+        client.submit_utility_heat(a,r["counter"],vals[0],period)
+    elif r["portal"]=="mos":
         submit=client.send_heat if r["type"]==13 else client.send_reading
         submit(r["account"],r["counter"],vals[0])
     else:
@@ -326,6 +366,9 @@ def main(cmd):
     if cmd in ("recover","setup-mos"):
         from wizard import recover,setup_mos
         return (recover if cmd=="recover" else setup_mos)(cfg)
+    if cmd=="setup-heat":
+        from wizard import setup_heat
+        return setup_heat(cfg)
     if cmd=="setup":
         from wizard import setup
         return setup(cfg)
@@ -375,7 +418,7 @@ def main(cmd):
             except Exception as e:
                 print(report(e))
         return
-    check(cmd in ("check","send","enable"),"setup | recover | setup-mos | heat | source | login | mos | mes | check | report | enable | pause | send | notify | web | version")
+    check(cmd in ("check","send","enable"),"setup | recover | setup-mos | setup-heat | heat | source | login | mos | mes | check | report | enable | pause | send | notify | web | version")
     validate(cfg)
     if cmd=="send":
         check(cfg["enabled"] is True,"Отправка выключена")
