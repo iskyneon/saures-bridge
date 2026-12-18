@@ -68,7 +68,7 @@ def configure():
     if names!=old.get("names") or not all(Path(p).exists() for p in ("web.key","web.crt")) or subprocess.call(
             ["openssl","x509","-in","web.crt","-noout","-checkend","2592000"],stdout=subprocess.DEVNULL):
         subprocess.run(["openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:prime256v1",
-            "-days","365","-nodes","-subj","/CN=Meter Bridge","-addext","subjectAltName="+",".join("IP:"+ip for ip in names),
+            "-days","365","-nodes","-subj","/CN=Saures Bridge","-addext","subjectAltName="+",".join("IP:"+ip for ip in names),
             "-keyout","web.key.tmp","-out","web.crt.tmp"],check=True,stderr=subprocess.PIPE)
         for f in ("web.key","web.crt"):
             os.replace(f+".tmp",f)

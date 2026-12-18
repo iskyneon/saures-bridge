@@ -11,6 +11,6 @@ def notify(lines):
         return
     msg=EmailMessage()
     msg["To"]=address
-    msg["Subject"]="SAURES Bridge · результат отправки"
+    msg["Subject"]="Saures Bridge · результат отправки"
     msg.set_content("\n".join(lines))
     subprocess.run(["/usr/sbin/sendmail","-i","-t"],input=msg.as_bytes(),timeout=30,check=True)

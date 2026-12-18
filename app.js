@@ -76,7 +76,7 @@ function render(){
  $("#nav").innerHTML=Object.entries(names).map(([k,t])=>(k==="overview"?"<small>Мониторинг</small>":k==="map"?"<small>Управление</small>":"")+btn("nav:"+k,t,page===k?"active":"",k)).join("");
  $("#logout").innerHTML=icon("exit");
  $("#object").innerHTML=cat.objects.map(o=>option(o.id,o.label+" · "+o.address,selected===o.id)).join("")||option(0,"Нет объектов",true);
- $("#footer").innerHTML=pill(st.enabled&&st.timer?"Передача включена":st.enabled?"Таймер выключен":"Передача на паузе",st.enabled&&st.timer?"ok":"")+'<p style="margin-top:12px">Meter Bridge · '+E(st.version)+'</p>';
+ $("#footer").innerHTML=pill(st.enabled&&st.timer?"Передача включена":st.enabled?"Таймер выключен":"Передача на паузе",st.enabled&&st.timer?"ok":"")+'<p style="margin-top:12px">Saures Bridge · '+E(st.version)+'</p>';
  $("#title").textContent=names[page];
  $("#subtitle").innerHTML=({overview:"Последнее обновление · "+date(cat.stamp),object:"Все объекты аккаунта SAURES",map:"Выберите объекты и укажите получателя для каждого прибора",plugs:"Доступ к источнику и личным кабинетам",schedule:"Расписание и проверка показаний",log:"История попыток отправки с этого сервера"})[page];
  $("#buttons").innerHTML=btn("refresh","Загрузить данные","","refresh")+(page==="overview"?btn("check","Проверить","primary","check"):"");

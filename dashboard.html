@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Meter Bridge · Личный кабинет</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<title>Saures Bridge · Личный кабинет</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
 <body>
 <svg style="position:absolute;width:0;height:0" aria-hidden="true"><symbol id="logo" viewBox="0 0 40 40"><path fill="currentColor" d="M3 31V13l8-5v23zm13 0V6l8 5v20zm13 0V15l8-5v21z"/><path stroke="currentColor" stroke-width="2" d="M3 35h34"/></symbol></svg>
-<div id="login" hidden><form id="auth" class="box"><div class="brand"><svg><use href="#logo"/></svg>Meter Bridge</div><h1>Личный кабинет</h1><p>Показания и передача данных</p><label>Логин<input name="user" autocomplete="username" required value="admin"></label><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><p class="bad" id="authError"></p><button class="primary">Войти</button></form></div>
+<div id="login" hidden><form id="auth" class="box"><div class="brand"><svg><use href="#logo"/></svg>Saures Bridge</div><h1>Личный кабинет</h1><p>Показания и передача данных</p><label>Логин<input name="user" autocomplete="username" required value="admin"></label><label>Пароль<input name="password" type="password" autocomplete="current-password" required></label><p class="bad" id="authError"></p><button class="primary">Войти</button></form></div>
 <div id="shell" hidden>
-<header><button id="burger" data-do="menu" aria-label="Меню">☰</button><div class="brand"><svg><use href="#logo"/></svg>Meter Bridge</div><select id="object" aria-label="Объект"></select><span class="space"></span><span class="avatar">A</span><strong>admin</strong><button title="Выйти" aria-label="Выйти" data-do="logout" id="logout"></button></header>
+<header><button id="burger" data-do="menu" aria-label="Меню">☰</button><div class="brand"><svg><use href="#logo"/></svg>Saures Bridge</div><select id="object" aria-label="Объект"></select><span class="space"></span><span class="avatar">A</span><strong>admin</strong><button title="Выйти" aria-label="Выйти" data-do="logout" id="logout"></button></header>
 <aside><nav id="nav"></nav><footer id="footer"></footer></aside>
 <main><div class="wrap"><div class="toolbar"><div><h1 id="title"></h1><p id="subtitle"></p></div><div class="row" id="buttons"></div></div><div id="errors"></div><div id="page"></div></div></main>
 </div>

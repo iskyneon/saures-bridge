@@ -50,4 +50,4 @@ jobs:
           sha256sum saures-bridge.tar.gz mos-heat.html overview.png map.png mobile.png > SHA256SUMS
           flags=()
           if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "v$version" --target "$GITHUB_SHA" "${flags[@]}" --title "SAURES Bridge $version" --notes-file CHANGELOG.md saures-bridge.tar.gz mos-heat.html overview.png map.png mobile.png SHA256SUMS
+          gh release create "v$version" --target "$GITHUB_SHA" "${flags[@]}" --title "Saures Bridge $version" --notes-file CHANGELOG.md saures-bridge.tar.gz mos-heat.html overview.png map.png mobile.png SHA256SUMS

@@ -385,7 +385,7 @@ def main(cmd):
         Path("notify.txt").write_text(address)
         if address:
             from notifications import notify
-            notify(["Проверка уведомлений SAURES Bridge"])
+            notify(["Проверка уведомлений Saures Bridge"])
         return
     if cmd=="heat":
         from report import heat

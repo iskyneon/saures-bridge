@@ -17,7 +17,7 @@ fi
 install -m 644 saures-bridge.timer saures-bridge.service saures-bridge-web.service /etc/systemd/system/
 install -m 755 sauresctl /usr/local/bin/
 systemctl daemon-reload
-echo "SAURES Bridge $(cat VERSION) · конфигурация: $cfg"
+echo "Saures Bridge $(cat VERSION) · конфигурация: $cfg"
 if [ -f /var/lib/saures-bridge/web.json ]; then
     systemctl try-restart saures-bridge-web.service
     /usr/local/bin/sauresctl web || true

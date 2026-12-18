@@ -45,6 +45,10 @@ script=(root/"app.js").read_text()
 script=script[:script.index('init().catch(')]
 script+='\nst='+json.dumps(state)+';cat='+json.dumps(snap)+';selected=1;$("#shell").hidden=false;resetDraft();render();\n'
 script+="""
+const brand="Saures Bridge";
+if(!document.title.startsWith(brand)||$("#auth .brand").textContent.trim()!==brand||!$("#footer").textContent.includes(brand))throw Error("branding");
+const heading=$("header .brand");
+if(heading.textContent.trim()!==brand||parseFloat(getComputedStyle(heading).fontSize)<14||!heading.offsetWidth||$("#logout").getBoundingClientRect().right>innerWidth)throw Error("header");
 if(document.querySelectorAll(".tile").length!==4)throw Error('cards');
 for(const tab of Object.keys(names)){
  navigate(tab);

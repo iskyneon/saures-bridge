@@ -1,5 +1,5 @@
 [Unit]
-Description=Meter Bridge HTTPS dashboard
+Description=Saures Bridge HTTPS dashboard
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/var/lib/saures-bridge/web.json
