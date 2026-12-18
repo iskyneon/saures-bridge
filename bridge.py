@@ -396,6 +396,15 @@ def main(cmd):
         except Exception as e:
             failed=True
             emit(f"{i} {p} · {report(e)}")
+    if cmd=="check" and "mos" in clients and not any(r["type"]==13 for r in cfg["routes"]):
+        from report import check_heat
+        try:
+            line=check_heat(cfg,src,clients["mos"])
+            if line:
+                emit(f"{len(cfg['routes'])+1} · объект 1 · mos · {line}")
+        except Exception as e:
+            failed=True
+            emit("Отопление · только чтение · "+report(e))
     if cmd=="enable" and not failed:
         check(all(r.get("heat_verified") is True for r in cfg["routes"] if r["type"]==13),"Не подтверждены единицы тепла")
         if confirm("Разрешить реальную передачу перечисленных приборов?"):

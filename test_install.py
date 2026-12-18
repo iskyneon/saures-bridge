@@ -221,3 +221,53 @@ class Integration(unittest.TestCase):
         with patch.object(report,"Saures",side_effect=bridge.Stop("failed")),patch.object(report,"mos",return_value=client),patch("builtins.print"):
             self.assertEqual(report.heat(self.cfg),1)
             client.read_service_counters.assert_called_once()
+
+class UtilityHeat(unittest.TestCase):
+    def setUp(self):
+        self.place={"flat":"11","user_place_id":"P"}
+        self.rows=[dict(period="2025-01-31",indication=12.159,readonly=False),
+                   dict(period="2024-12-31",indication=12.011,readonly=True)]
+        self.device=dict(id="demo",number="ABC",model={"class":"heat"},inspection_status="OK",
+                         readings=self.rows,recent_reading=dict(self.rows[0]))
+        self.data=dict(code="SUCCESS",errors=[],data=dict(address={"flat":"11"},
+            active=[dict(number="ABC",model={"class":"water"}),self.device],inactive=[self.device]))
+        self.meters=[(bridge.now().isoformat(),dict(meter_id=99,type=dict(number=13),unit="Гкал",sn="ABC",
+                     vals=[12.161],state=dict(number=0)))]
+
+    def line(self):
+        from report import heat_line
+        return heat_line(self.data,self.place,self.meters,"2025-01")
+
+    def test_december_rollover(self):
+        self.assertIn("0.148 Гкал",self.line())
+        self.assertIn("уже внесено",self.line())
+
+    def test_future_not_current(self):
+        self.rows[0]["period"]="2025-02-28"
+        self.device["recent_reading"]=self.rows[0]
+        self.assertIn("нет записи за 2025-01",self.line())
+        self.assertIn("будущие",self.line())
+
+    def test_inactive_never_matched(self):
+        self.data["data"]["active"].pop()
+        self.assertRaises(bridge.Stop,self.line)
+
+    def test_wrong_flat(self):
+        self.place["flat"]="12"
+        self.assertRaises(bridge.Stop,self.line)
+
+    def test_conflict(self):
+        self.device["recent_reading"]["indication"]=13
+        self.assertRaises(bridge.Stop,self.line)
+
+    def test_read_only(self):
+        import report
+        source,client=Mock(),Mock()
+        source.meters.return_value=self.meters
+        client.list_places.return_value=[self.place]
+        client.read_service_counters.return_value=self.data
+        cfg={"objects":[101,202],"routes":[dict(portal="mos",account="P")]}
+        with patch.object(report,"save"):
+            self.assertIn("только чтение",report.check_heat(cfg,source,client))
+        client.send_heat.assert_not_called()
+        client.send_reading.assert_not_called()

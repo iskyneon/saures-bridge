@@ -1,4 +1,4 @@
-from bridge import save, check, Saures, mos, Mes, report
+from bridge import values, now, only, Stop, save, check, Saures, mos, Mes, report
 
 def inspect(cfg):
     objects=cfg["objects"]
@@ -46,7 +46,9 @@ def heat(cfg):
     meters=[]
     failed=False
     try:
-        meters=Saures(cfg).heat_meters(cfg["objects"][0])
+        raw=Saures(cfg).meters(cfg["objects"][0])
+        meters=[dict(sn=m.get("sn"),type=m["type"]["number"],unit=m["unit"],count=len(m["vals"]))
+                for _,m in raw if m["type"]["number"] in (11,13)]
         for i,m in enumerate(meters,1):
             print(f"SAURES · тепло {i} · тип {m['type']} · {m['unit']} · параметров {m['count']}")
         check(meters,"Нет тепловых приборов SAURES типа 11 или 13")
@@ -69,7 +71,14 @@ def heat(cfg):
         data=client.read_service_counters(places[0])
         save("cookies.json",client.get_session_cookies())
         print("Услуга mos.ru · GET device · HTTP 200 · JSON")
-        device_summary(data,meters)
+        if meters:
+            try:
+                print(heat_line(data,places[0],raw,now().strftime("%Y-%m")))
+            except Stop:
+                device_summary(data,meters)
+                raise
+        else:
+            device_summary(data,meters)
     except Exception as e:
         print("Услуга mos.ru ·",report(e))
         failed=True
@@ -169,3 +178,76 @@ def device_summary(data,meters):
         for path,d in hits[:2]:
             print("ID прибора присутствует:",d.get("id") not in (None,""))
             schema(d,path)
+
+def utility_history(payload,place,serial):
+    """Select exactly one active heat meter for the apartment. Ignore inactive devices."""
+    from decimal import Decimal, InvalidOperation
+    from datetime import date
+    check(isinstance(payload,dict) and payload.get("code")=="SUCCESS" and not payload.get("errors"),
+          "Услуга mos.ru не подтвердила успешный ответ device")
+    data=payload.get("data")
+    check(isinstance(data,dict) and isinstance(data.get("active"),list),"Нет data.active")
+    address=data.get("address") or {}
+    check(isinstance(address,dict) and str(address.get("flat","")).strip()==str(place["flat"]).strip(),
+          "Не удалось подтвердить номер квартиры в ответе device")
+    check(bool(serial),"Нет серийного номера SAURES")
+    hits=[d for d in data["active"] if isinstance(d,dict)
+          and isinstance(d.get("model"),dict) and d["model"].get("class")=="heat"
+          and str(d.get("number","")).strip()==serial]
+    check(len(hits)==1,"Нет единственного активного прибора heat с номером SAURES")
+    device=hits[0]
+    check(bool(device.get("id")),"Нет ID активного теплосчётчика")
+    readings=device.get("readings") or []
+    check(isinstance(readings,list),"Неверный формат истории тепла")
+    history={}
+    for row in readings+([device["recent_reading"]] if device.get("recent_reading") else []):
+        check(isinstance(row,dict),"Неверный формат записи тепла")
+        if row.get("indication") in (None,""):
+            continue
+        try:
+            period=date.fromisoformat(str(row["period"])).strftime("%Y-%m")
+            value=Decimal(str(row["indication"]))
+        except (KeyError,ValueError,InvalidOperation):
+            raise Stop("Неверная дата или показание тепла")
+        check(value.is_finite() and 0<=value<10**9,"Недопустимое показание тепла")
+        check(period not in history or history[period]==value,
+              "За один месяц получены разные показания тепла")
+        history[period]=value
+    return device,history
+
+def heat_line(payload,place,meters,month):
+    from datetime import date,timedelta
+    thermal=[(dt,m) for dt,m in meters if m["type"]["number"]==13]
+    check(len(thermal)==1,"Нужен один прибор SAURES типа 13 в Гкал")
+    dt,m=thermal[0]
+    serial=str(m.get("sn") or "").strip()
+    device,history=utility_history(payload,place,serial)
+    check(len(m["vals"])==1,"Нужно сверить параметры SAURES для тепла")
+    route=dict(meter=m["meter_id"],type=13,sn=serial,unit=m["unit"],indices=[0],count=1)
+    actual=values(route,[(dt,m)])[0]
+    previous=(date.fromisoformat(month+"-01")-timedelta(days=1)).strftime("%Y-%m")
+    parts=["Отопление · только чтение",f"SAURES {actual} Гкал"]
+    if month in history:
+        parts.append(f"mos.ru {month} · {history[month]} Гкал · уже внесено")
+        if previous in history:
+            delta=history[month]-history[previous]
+            parts.append(f"по двум записям {delta:f} Гкал" if delta>=0 else "показание уменьшилось")
+    else:
+        parts.append(f"на mos.ru нет записи за {month}")
+        if previous in history:
+            parts.append(f"за {previous} · {history[previous]} Гкал")
+    if any(p>month for p in history):
+        parts.append("есть записи за будущие месяцы")
+    if device.get("inspection_status")!="OK":
+        parts.append("проверьте статус поверки")
+    return " · ".join(parts)
+
+def check_heat(cfg,source,client):
+    account=only(set(r["account"] for r in cfg["routes"] if r["portal"]=="mos"))
+    meters=source.meters(cfg["objects"][0])
+    if not any(m["type"]["number"]==13 for _,m in meters):
+        return None
+    place=only(p for p in client.list_places() if p["user_place_id"]==account)
+    data=client.read_service_counters(place)
+    save("cookies.json",client.get_session_cookies())
+    return heat_line(data,place,meters,now().strftime("%Y-%m"))
