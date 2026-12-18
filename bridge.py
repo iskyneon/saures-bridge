@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from decimal import Decimal
 import requests
-from mos import MosRuClient
+from mos import MosRuClient, MosRuApiError, MosRuAuthError
 
 TZ = ZoneInfo("Europe/Moscow")
 def now():
@@ -143,7 +143,7 @@ def validate(cfg):
     check(all(r["portal"]=="mes" or r["object"]==objects[0] for r in routes),"Вода и тепло только для первого объекта")
     electricity=[r["object"] for r in routes if r["portal"]=="mes"]
     check(sorted(electricity)==sorted(objects),"По одному ЛС МЭС для каждого объекта")
-    check(len({r["account"] for r in routes if r["portal"]=="mos"})==1,"Нужна одна квартира mos.ru")
+    check(len({r["account"] for r in routes if r["portal"]=="mos"})<=1,"Допускается только одна квартира mos.ru")
     seen=set()
     for r in routes:
         idx=r["indices"]
@@ -185,7 +185,12 @@ def run_route(db, source, client, r, send):
     if row:
         raise Stop("Неясный результат прошлой попытки. Сверьте журнал и кабинет")
     if prev==month:
-        return "В кабинете уже есть запись за месяц, пропуск"
+        note="В кабинете уже есть запись за месяц, пропуск"
+        if not send:
+            note+=f" · кабинет {old} · расчёт {vals}"
+            if any(Decimal(v)<p for v,p in zip(vals,prior)):
+                note+=" · показание ниже принятого, проверьте перед следующим периодом"
+        return note
     check(prev==(t.replace(day=1)-timedelta(days=1)).strftime("%Y-%m"),"Нет записи за прошлый месяц")
     check(not locked,"Приём закрыт")
     check(all(0<=Decimal(v)-p<=r["limit"] for v,p in zip(vals,prior)),"Расход отрицательный или выше лимита")
@@ -207,6 +212,9 @@ def run_route(db, source, client, r, send):
     return "Подтверждено в кабинете"
 
 def report(e):
+    if isinstance(e,(MosRuApiError,MosRuAuthError)):
+        cause=type(e.__cause__).__name__ if e.__cause__ else ""
+        return f"{type(e).__name__} · {e} {cause}".strip()
     return str(e) if isinstance(e,Stop) else type(e).__name__+" — проверьте вход и формат ответа"
 
 def main(cmd):
@@ -221,6 +229,9 @@ def main(cmd):
     lock=open("bridge.lock","a")
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     cfg=json.loads(Path("config.json").read_text())
+    if cmd in ("recover","setup-mos"):
+        from wizard import recover,setup_mos
+        return (recover if cmd=="recover" else setup_mos)(cfg)
     if cmd=="setup":
         from wizard import setup
         return setup(cfg)
@@ -267,7 +278,7 @@ def main(cmd):
             except Exception as e:
                 print(report(e))
         return
-    check(cmd in ("check","send","enable"),"setup | source | login | mos | mes | check | report | enable | pause | send | notify | web | version")
+    check(cmd in ("check","send","enable"),"setup | recover | setup-mos | source | login | mos | mes | check | report | enable | pause | send | notify | web | version")
     validate(cfg)
     if cmd=="send":
         check(cfg["enabled"] is True,"Отправка выключена")

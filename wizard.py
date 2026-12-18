@@ -30,12 +30,12 @@ def route(obj,m,portal,account,**extra):
         prompt="Индексы T1,T2,T3 через запятую (без суммы)" if typ==8 else "Индекс накопленного показания"
         ids=[int(x) for x in input(prompt+" с нуля: ").split(",")]
     limit={1:30,2:30,8:800,13:5}[typ]
-    maximum=int(input(f"Допустимый месячный прирост на тариф [{limit}]: ") or limit)
     return dict(object=obj,meter=m["meter_id"],type=typ,unit=m["unit"],sn=str(m["sn"]),
-                indices=ids,count=len(m["vals"]),limit=maximum,portal=portal,account=str(account),**extra)
+                indices=ids,count=len(m["vals"]),limit=limit,portal=portal,account=str(account),**extra)
 
 def setup(cfg):
     check(not cfg.get("enabled"),"Сначала отключите отправку командой sauresctl pause")
+    existing=bool(cfg.get("objects") and cfg.get("routes"))
     login(cfg,"saures","email")
     s=Saures(cfg)
     objects=s.call("user/objects")["objects"]
@@ -48,13 +48,38 @@ def setup(cfg):
     login(cfg,"mes","login")
     if input("Сохранить входы и выбор объектов для диагностики, заменив старые привязки? [д/Н] ").lower()!="д":
         return
-    save("config.json",cfg)
+    if not existing:
+        save("config.json",cfg)
     meters={i:[m for _,m in s.meters(i)] for i in ids}
+    routes=water_routes(ids,meters)
+    mes=Mes(cfg)
+    for i,obj in enumerate(ids,1):
+        m=select(f"Электросчётчик объекта {i}",[m for m in meters[obj] if m["type"]["number"]==8],
+                 lambda x:f'{x["sn"]} · {x["vals"]} {x["unit"]}')
+        accounts=[a for a in mes.accounts if not any(r["portal"]=="mes" and r["account"]==str(a["nn_ls"]) for r in routes)]
+        a=select(f"Лицевой счёт объекта {i}",accounts,lambda x:f'{x["nn_ls"]} · {x["nm_provider"]} · {x.get("nm_ls_group_full","")}')
+        d=mes.history(a)
+        print("Последняя запись",d["dt_indication"],[(d.get("nm_t"+k),d.get("vl_t"+k)) for k in "123"])
+        routes.append(route(obj,m,"mes",a["nn_ls"],provider=a["nm_provider"]))
+    finish(cfg,routes)
+
+def finish(cfg,routes):
+    ids=cfg["objects"]
+    cfg["routes"]=routes
+    validate(cfg)
+    for r in routes:
+        print("Объект",ids.index(r["object"])+1,r["sn"],r["indices"],"→",r["portal"],r["account"],r.get("kind",""))
+    if input("Сохранить эти привязки без включения отправки? [д/Н] ").lower()=="д":
+        save("config.json",cfg)
+        print("Сохранено. Выполните sauresctl check")
+
+def water_routes(ids,meters):
     routes=[]
     try:
         try:
             c=mos() if Path("cookies.json").exists() else mos(True)
-        except Exception:
+        except Exception as exc:
+            print("mos.ru:",report(exc))
             if input("Повторить вход по QR? [д/Н] ").lower()!="д":
                 raise
             c=mos(True)
@@ -80,19 +105,52 @@ def setup(cfg):
                 routes.append(r)
     except Exception as e:
         print("mos.ru:",report(e))
-    mes=Mes(cfg)
-    for i,obj in enumerate(ids,1):
-        m=select(f"Электросчётчик объекта {i}",[m for m in meters[obj] if m["type"]["number"]==8],
-                 lambda x:f'{x["sn"]} · {x["vals"]} {x["unit"]}')
-        accounts=[a for a in mes.accounts if not any(r["portal"]=="mes" and r["account"]==str(a["nn_ls"]) for r in routes)]
-        a=select(f"Лицевой счёт объекта {i}",accounts,lambda x:f'{x["nn_ls"]} · {x["nm_provider"]} · {x.get("nm_ls_group_full","")}')
-        d=mes.history(a)
-        print("Последняя запись",d["dt_indication"],[(d.get("nm_t"+k),d.get("vl_t"+k)) for k in "123"])
-        routes.append(route(obj,m,"mes",a["nn_ls"],provider=a["nm_provider"]))
-    cfg["routes"]=routes
+        return []
+    return routes
+
+def setup_mos(cfg):
+    check(not cfg.get("enabled"),"Сначала sauresctl pause")
     validate(cfg)
-    for r in routes:
-        print("Объект",ids.index(r["object"])+1,r["sn"],r["indices"],"→",r["portal"],r["account"],r.get("kind",""))
-    if input("Сохранить эти привязки без включения отправки? [д/Н] ").lower()=="д":
-        save("config.json",cfg)
-        print("Сохранено. Выполните sauresctl check")
+    ids=cfg["objects"]
+    s=Saures(cfg)
+    water=water_routes(ids,{ids[0]:[m for _,m in s.meters(ids[0])]})
+    check(water,"Нет подтверждённых пар mos.ru. Настройки не изменены")
+    keys={(r["object"],r["meter"]) for r in water}
+    keep=[r for r in cfg["routes"] if (r["object"],r["meter"]) not in keys]
+    finish(cfg,keep+water)
+
+def recover(cfg):
+    """Propose unique tariff matches from live readings. Never submit."""
+    from decimal import Decimal
+    ids=cfg["objects"]
+    check(not cfg.get("enabled") and not cfg["routes"] and len(set(ids))==len(ids)==2,
+          "Восстановление только для двух выбранных объектов без сохранённых привязок")
+    src=Saures(cfg)
+    mes=Mes(cfg)
+    history=[(a,mes.history(a)) for a in mes.accounts]
+    proposals=[]
+    for i,obj in enumerate(ids,1):
+        meters=[m for _,m in src.meters(obj) if m["type"]["number"]==8]
+        check(len(meters)==1,"Нет единственного электросчётчика. Используйте setup")
+        m=meters[0]
+        vals=m["vals"]
+        check(1<=len(vals)<=3,"Нужна ручная сверка тарифов через setup")
+        matches=[]
+        for a,d in history:
+            zones=[j for j in range(1,4) if d.get(f"vl_t{j}") not in (None,"")]
+            if zones!=list(range(1,len(vals)+1)):
+                continue
+            old=[d[f"vl_t{j}"] for j in zones]
+            diffs=[Decimal(str(v))-Decimal(str(p)) for v,p in zip(vals,old)]
+            if all(-1<x<=800 for x in diffs):
+                matches.append((a,old,diffs))
+        check(len(matches)==1,"Неоднозначное совпадение. Используйте sauresctl setup")
+        a,old,diffs=matches[0]
+        print(f"Объект {i} · прибор {m['sn']} → ЛС {a['nn_ls']}")
+        for j,(v,p,delta) in enumerate(zip(vals,old,diffs),1):
+            print(f"T{j} · SAURES {v} · кабинет {p}", "· ниже принятого" if delta<0 else "")
+        check(m["sn"] and m["unit"],"Нет номера или единиц")
+        proposals.append(dict(portal="mes",account=str(a["nn_ls"]),provider=a["nm_provider"],
+            object=obj,meter=m["meter_id"],sn=str(m["sn"]),type=8,unit=m["unit"],
+            count=len(vals),indices=list(range(len(vals))),limit=800))
+    finish(cfg,proposals)

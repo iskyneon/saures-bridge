@@ -63,10 +63,46 @@ class Integration(unittest.TestCase):
         c=Mock()
         c.list_places.return_value=[dict(user_place_id="P")]
         c.get_device_info.return_value={r["counter"]:dict(number=r["sn"],type=r["kind"],current_reading=1) for r in self.cfg["routes"][:3]}
-        answers=["email","1","1","login","д","1","д","","д","","д","","Гкал","1","1","0,1,2","","1","1","","д"]
+        answers=["email","1","1","login","д","1","д","д","д","Гкал","1","1","0,1,2","1","1","д"]
         with patch.object(wizard,"Saures",return_value=s),patch.object(wizard,"Mes",return_value=m),patch.object(wizard,"mos",return_value=c),patch.object(wizard,"getpass",return_value="test"),patch("builtins.input",side_effect=answers),patch("builtins.print"):
             wizard.setup(dict(self.cfg))
         saved=json.loads(Path("config.json").read_text())
         self.assertEqual(len(saved["routes"]),5)
         self.assertFalse(saved["enabled"])
         self.assertEqual([x.args[0] for x in s.meters.call_args_list],[101,202])
+
+    def test_recover(self):
+        src,mes=Mock(),Mock()
+        src.meters.side_effect=lambda obj:[("",dict(type=dict(number=8),meter_id=obj+4,
+            sn=str(obj),unit="kWh",vals=[104,209,303] if obj==101 else [32.1,12.7]))]
+        mes.accounts=[dict(nn_ls="B",nm_provider="provider"),dict(nn_ls="A",nm_provider="provider")]
+        mes.history.side_effect=[dict(vl_t1=32,vl_t2=13,vl_t3=None),dict(vl_t1=100,vl_t2=200,vl_t3=300)]
+        self.cfg["routes"]=[]
+        with patch.object(wizard,"Saures",return_value=src),patch.object(wizard,"Mes",return_value=mes),patch("builtins.input",return_value="д"),patch("builtins.print"):
+            wizard.recover(self.cfg)
+        cfg=json.loads(Path("config.json").read_text())
+        self.assertEqual([(r["account"],r["indices"]) for r in cfg["routes"]],[("A",[0,1,2]),("B",[0,1])])
+        self.assertFalse(cfg["enabled"])
+        mes.submit.assert_not_called()
+        self.assertRaises(bridge.Stop,wizard.recover,cfg)
+
+    def test_qr_failure_does_not_erase_electricity(self):
+        self.cfg["routes"]=self.cfg["routes"][-2:]
+        bridge.validate(self.cfg)
+        bridge.save("config.json",self.cfg)
+        original=Path("config.json").read_bytes()
+        with patch.object(wizard,"Saures"),patch.object(wizard,"mos",side_effect=bridge.MosRuApiError("QR")),patch("builtins.input",return_value="н"),patch("builtins.print"):
+            self.assertRaises(bridge.Stop,wizard.setup_mos,self.cfg)
+        self.assertEqual(original,Path("config.json").read_bytes())
+
+    def test_two_flats_forbidden(self):
+        self.cfg["routes"][0]["account"]="OTHER"
+        self.assertRaises(bridge.Stop,bridge.validate,self.cfg)
+
+    def test_qr_http_error(self):
+        c=bridge.MosRuClient()
+        c._session=Mock()
+        c._session.post.return_value=Mock(ok=False,status_code=403)
+        with self.assertRaises(bridge.MosRuApiError) as error:
+            c.start_qr_session()
+        self.assertIn("HTTP 403",bridge.report(error.exception))

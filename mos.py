@@ -361,6 +361,8 @@ class MosRuClient:
                 allow_redirects=True,
                 timeout=_TIMEOUT,
             )
+            if not resp_init.ok:
+                raise MosRuApiError(f"Начало входа mos.ru · HTTP {resp_init.status_code}")
             self._login_referer = resp_init.url
             # POST refresh создаёт QR-сессию
             resp = self._session.post(
@@ -376,13 +378,18 @@ class MosRuClient:
             )
             if resp.status_code in (301, 302, 303, 307, 308):
                 raise MosRuApiError('Неожиданный редирект QR-сессии')
-            data = resp.json()
+            if not resp.ok:
+                raise MosRuApiError(f"Получение QR · HTTP {resp.status_code}")
+            try:
+                data = resp.json()
+            except ValueError as exc:
+                raise MosRuApiError(f"Получение QR · HTTP {resp.status_code}, ответ не JSON") from exc
         except requests.RequestException as err:
             raise MosRuApiError("Сетевая ошибка mos.ru") from err
         except ValueError as err:
             raise MosRuApiError("Неожиданный формат ответа") from err
 
-        if not data.get("link"):
+        if not isinstance(data,dict) or not data.get("link"):
             raise MosRuApiError('QR-сессия не запустилась')
 
         return {"link": trusted_url(data["link"], qr=True), "expires": data.get("expires", 0)}
