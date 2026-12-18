@@ -70,10 +70,10 @@ if(proposal().links.find(x=>x.meter===8).indices[0]!==1)throw Error('tariff');
 resetDraft();
 const demoTab=location.hash.slice(1);
 if(demoTab==="schedule"){
- checks=routes.slice(0,3).map((r,i)=>({...r,ok:true,text:"В кабинете уже есть запись за месяц, пропуск · кабинет ["+targets[i].vals.join(", ")+"]"}));
+ checks=st.routes.slice(0,3).map((r,i)=>({...r,ok:true,text:"В кабинете уже есть запись за месяц, пропуск · кабинет ["+cat.targets[i].vals.join(", ")+"]"}));
 }
 if(demoTab==="log"){
- st.journal=targets.map(t=>({...t,period:"2026-03",status:"confirmed"}));
+ st.journal=cat.targets.map(t=>({...t,period:"2026-03",status:"confirmed"}));
 }
 navigate(Object.hasOwn(names,demoTab)?demoTab:"overview");
 if(document.documentElement.scrollWidth>window.innerWidth+2)throw Error("horizontal overflow");
