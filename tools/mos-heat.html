@@ -8,12 +8,13 @@
 *{box-sizing:border-box}body{background:#f4f6fb;color:#152944;font:16px/1.5 system-ui,sans-serif;margin:0}main{max-width:790px;margin:6vh auto;padding:0 20px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{font-weight:750;letter-spacing:.06em;font-size:13px}header span{background:#dcf4ea;padding:5px 12px;color:#116347;border-radius:20px;letter-spacing:0}h1{font-size:clamp(26px,5vw,36px);line-height:1.16;letter-spacing:-.03em;margin:28px 0 12px}p,small,ol{color:#51647b}ol{padding-left:22px}li{margin:5px 0}section{border:1px solid #dfe5ef;background:white;border-radius:16px;padding:24px;margin:18px 0;box-shadow:0 6px 20px #1f406808}label{display:block;font-weight:600;margin-bottom:8px}input,button,textarea{font:inherit;border:1px solid #c9d4e4;border-radius:9px;padding:11px;width:100%;background:#fbfdff;color:inherit}input{margin-bottom:18px}button{width:auto;color:white;background:#1859c6;border:none;cursor:pointer;padding:11px 20px;font-weight:600}button.secondary{color:#244777;background:#edf3fb}button:hover{filter:brightness(.93)}textarea{height:235px;font:14px/1.5 monospace;resize:vertical}small{display:block;margin:10px 0}#status{font-weight:600;color:#205697;margin-bottom:0}#status:empty{display:none}strong{color:#203955}</style>
 </head>
 <body><main>
-<header>SAURES BRIDGE <span>Локально · без сети</span></header>
+<header>SAURES BRIDGE · α6 <span>Локально · без сети</span></header>
 <h1>Поиск теплосчётчика на mos.ru</h1>
-<ol><li>В Firefox на странице услуги нажмите <strong>Ctrl + Shift + E</strong> и обновите страницу.</li><li>Дождитесь карточки «Отопление». В списке запросов нажмите правую кнопку мыши и выберите <strong>Сохранить всё как HAR</strong>.</li><li>Откройте сохранённый файл здесь. Не отправляйте его в чат и не публикуйте.</li></ol>
+<p>Сначала выберите уже сохранённый HAR. Если он пуст, запишите открытие карточки заново.</p>
+<details><summary>Как записать HAR в Chrome на Mac</summary><ol><li>Войдите на mos.ru. В той же вкладке нажмите <strong>⌘ + ⌥ + I → Network</strong>.</li><li>Включите запись (красный кружок), Preserve log и Disable cache. Выберите All и очистите фильтр.</li><li>Нажмите <strong>⌘ + Shift + R</strong>, откройте нужную квартиру и дождитесь появления отопления. Убедитесь, что в списке есть запросы.</li><li>Выберите Export HAR (sanitized). Не отправляйте сам файл в чат.</li></ol></details>
 <section>
 <label for="serial">Номер теплосчётчика</label><input autocomplete="off" id="serial" maxlength="40" placeholder="Из карточки «Отопление»">
-<label for="file">Журнал запросов Firefox</label><input type="file" id="file" accept=".har,.json">
+<label for="file">Журнал запросов Chrome или Firefox</label><input type="file" id="file" accept=".har,.json">
 <div class="row"><button id="analyze">Найти запрос</button><button class="secondary" id="clear">Очистить</button></div>
 <p id="status" role="status"></p></section>
 <section id="result" hidden><label for="output">Отчёт для проверки</label><textarea id="output" readonly spellcheck="false"></textarea>
@@ -27,7 +28,7 @@ const byId=id=>document.getElementById(id);
 const word=s=>typeof s==="string" && /^[a-zA-Z_][a-zA-Z_.-]{0,38}$/.test(s) && !/[a-zA-Z]{25}/.test(s) && !/password|secret|cookie|token|session|bearer|auth|csrf|signature/i.test(s);
 function safePath(url){
   const paths=url.pathname.split('/').filter(Boolean).map(s=>/^v[0-9]{1,2}$/.test(s)||word(s)?s:":id");
-  return url.hostname+"/"+paths.slice(0,14).join("/");
+  return url.hostname.split(".").map(x=>/^[a-z-]{1,18}[0-9]{0,2}$/.test(x)?x:"*").join(".")+"/"+paths.slice(0,14).join("/");
 }
 function keys(obj){
   return obj && typeof obj==="object"?Object.keys(obj).filter(word).slice(0,36):[];
@@ -55,22 +56,34 @@ function findFields(data,serial){
 }
 function inspectHar(har,serial){
   if(!Array.isArray(har?.log?.entries))throw Error();
-  let total=0,bodies=0;
+  let total=0,bodies=0,allBodies=0,web=0,errors=0,api=0,apiBodies=0,excluded=0;
+  const count=har.log.entries.length;
+  if(!count)return "Записей в HAR: 0. Журнал пуст. В Network включите запись, выберите All, очистите фильтры и заново откройте услугу в этой же вкладке.";
+  const fallback=new Set();
   const exact=new Set(),other=new Set();
   for(const entry of har.log.entries){
     try{
       const req=entry.request,res=entry.response,url=new URL(req.url);
-      if(url.protocol!=="https:"||!/^([a-z-]{1,22}\.)*mos\.ru$/.test(url.hostname)||!/^(GET|POST|PUT|PATCH)$/.test(req.method))continue;
-      if(/^(login|oauth|sso|id)\./.test(url.hostname))continue;
-      total++;
+      if(!["https:","http:"].includes(url.protocol))continue;
+      web++;
+      const host=url.hostname.toLowerCase().replace(/\.$/,"");
+      const mos=host==="mos.ru"||host.endsWith(".mos.ru");
+      if(/^(login|oauth|sso|id|auth|passport)\./.test(host)||/\/(login|oauth|authorize|auth|token|password)(\/|$)/i.test(url.pathname)){excluded++;continue}
+      const method=String(req.method||"GET").toUpperCase();
+      if(!["GET","POST","PUT","PATCH"].includes(method))continue;
+      if(mos)total++;
       const content=res?.content;
       if(/^(image|video|audio|font)\//i.test(content?.mimeType||""))continue;
       const body=decode(content);
-      if(body)bodies++;
+      if(body){allBodies++;if(mos)bodies++;}
+      const dynamic=/^(xhr|fetch)$/i.test(entry._resourceType||"")||/json/i.test(content?.mimeType||"");
+      if(dynamic){api++;if(body)apiBodies++;}
+      if(mos&&dynamic&&fallback.size<15)fallback.add(method+" "+safePath(url)+" · "+(body?"ответ есть":"нет текста"));
       const data=parse(body);
       const path=safePath(url);
       const fields=body.includes(serial)||body.includes("\\u")?findFields(data,serial):[];
       const isHit=fields.length||body.includes(serial);
+      if(!mos&&!isHit)continue;
       if(!isHit&&!(/heat|heating|teplo|counter|meter|indication|guis|utility|water/i.test(path)||/отопление|гкал|теплосчетчик/i.test(body)))continue;
       if(!isHit&&/javascript|css|html/i.test(content?.mimeType||""))continue;
       const post=req.postData||{},json=parse(post.text);
@@ -80,20 +93,29 @@ function inspectHar(har,serial){
       else if(post.text&&/urlencoded/i.test(post.mimeType||""))pairs.push(...new URLSearchParams(post.text));
       const names=[...new Set(pairs.map(([k])=>k).filter(k=>word(k)||/^[A-Za-z]{1,18}(\[[A-Za-z]{1,18}\]){1,2}$/.test(k)))].slice(0,32);
       const action=pairs.filter(([k,v])=>/^(ajaxModule|ajaxAction|operationName)$/.test(k)&&word(v)&&/guis|counter|meter|water|heat|teplo|indication/i.test(v)).map(([k,v])=>k+"="+v);
-      const lines=[req.method+" "+path+" · HTTP "+(Number.isInteger(res.status)?res.status:"?")];
+      const lines=[method+" "+path+" · HTTP "+(Number.isInteger(res.status)?res.status:"?")];
       if(names.length)lines.push("Параметры: "+names.join(", "));
       if(action.length)lines.push(...action);
       if(data)lines.push("JSON: "+(Array.isArray(data)?"[]":keys(data).join(", ")));
       if(fields.length)lines.push(...fields);
       else if(isHit)lines.push("Номер найден в тексте, точное поле не определено");
       (isHit?exact:other).add(lines.join("\n").split(serial).join("[скрыто]"));
-    }catch{continue}
+    }catch{errors++;continue}
   }
-  const lines=["Запросов mos.ru: "+total+" · с текстом ответа: "+bodies,"Совпадений по номеру: "+exact.size];
+  const lines=["HAR · всего записей: "+count+" · HTTP(S): "+web+" · текстовых ответов: "+allBodies,
+    "Запросов mos.ru: "+total+" · с текстом ответа: "+bodies,
+    "XHR / Fetch / JSON: "+api+" · с текстом: "+apiBodies+" · исключено авторизаций: "+excluded+" · ошибок разбора: "+errors,
+    "Совпадений по номеру: "+exact.size];
   if(exact.size)lines.push(...[...exact].slice(0,8));
-  else if(other.size)lines.push("Возможные запросы без совпадения номера",...[...other].slice(0,10));
-  else lines.push("Проверьте, что при записи была открыта карточка отопления и сохранены ответы.");
-  return lines.join("\n\n");
+  else{
+    if(!web)lines.push("В HAR нет распознанных HTTP(S)-запросов.");
+    else if(!total)lines.push("Нет подходящих запросов mos.ru. Проверьте вкладку с услугой и фильтры Network.");
+    else if(!allBodies||api&&!apiBodies)lines.push("Тексты ответов отсутствуют. Запишите открытие карточки с Disable cache.");
+    else lines.push("Номер не найден. Проверьте номер и запись момента загрузки отопления.");
+    if(other.size)lines.push("Возможные запросы без совпадения номера",...[...other].slice(0,10));
+    else if(fallback.size)lines.push("Запросы данных mos.ru",...fallback);
+  }
+  return lines.join("\n\n").split(serial).join("[скрыто]");
 }
 function reset(){byId("result").hidden=true;byId("output").value="";byId("status").textContent="";byId("copy").textContent="Скопировать отчёт"}
 byId("clear").onclick=()=>{reset();byId("file").value="";byId("serial").value=""};
