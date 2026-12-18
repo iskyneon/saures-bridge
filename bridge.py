@@ -231,12 +231,11 @@ def values(route, meters):
 def validate(cfg):
     objects = cfg["objects"]
     routes = cfg["routes"]
-    check(len(set(objects))==len(objects)==2 and all(type(i)==int and i>0 for i in objects),"Укажите два объекта")
-    check({r["object"] for r in routes}==set(objects),"Маршруты должны покрывать ровно два объекта")
-    check(all(r["portal"]=="mes" or r["object"]==objects[0] for r in routes),"Вода и тепло только для первого объекта")
-    electricity=[r["object"] for r in routes if r["portal"]=="mes"]
-    check(sorted(electricity)==sorted(objects),"По одному ЛС МЭС для каждого объекта")
-    check(len({r["account"] for r in routes if r["portal"]=="mos"})<=1,"Допускается только одна квартира mos.ru")
+    check(isinstance(objects,list) and all(type(i)==int and i>0 for i in objects)
+          and len(set(objects))==len(objects),"Проверьте ID объектов")
+    check(isinstance(routes,list) and all(type(r["object"])==int and r["object"] in objects for r in routes),
+          "Прибор вне выбранных объектов")
+    check(routes or not cfg.get("enabled"),"Нет привязанных приборов")
     seen=set()
     for r in routes:
         if "backend" in r:
@@ -353,6 +352,37 @@ def report(e):
         return f"{type(e).__name__} · {e} {cause}".strip()
     return str(e) if isinstance(e,Stop) else type(e).__name__+" — проверьте вход и формат ответа"
 
+def evaluate(cfg,cmd):
+    validate(cfg)
+    check(cfg["routes"],"Нет привязанных приборов. Настройте сопоставление")
+    if cmd=="send":
+        check(cfg.get("enabled") is True,"Отправка выключена")
+        check(20<=now().day<=24,"Передача доступна с 20 по 24 число")
+    src=Saures(cfg)
+    clients={}
+    results=[]
+    db=sqlite3.connect("journal.db")
+    try:
+        db.execute("create table if not exists journal(k text primary key,state text,vals text)")
+        for i,r in enumerate(cfg["routes"],1):
+            p=r["portal"]
+            try:
+                if p not in clients:
+                    clients[p]=mos() if p=="mos" else Mes(cfg)
+                text=run_route(db,src,clients[p],r,cmd=="send")
+                ok=True
+            except Exception as e:
+                text,ok=report(e),False
+            results.append(dict(row=i,object=r["object"],kind=r.get("kind","Электричество"),
+                                sn=r["sn"],portal=p,text=text,ok=ok))
+    finally:
+        db.close()
+    if cmd=="check" and "mos" in clients:
+        from report import heat_checks
+        for obj,sn,text,ok in heat_checks(cfg,src,clients["mos"]):
+            results.append(dict(row=len(results)+1,object=obj,sn=sn,kind="Отопление · сверка",portal="mos",text=text,ok=ok))
+    return results
+
 def main(cmd):
     os.environ["TZ"]="Europe/Moscow"
     time.tzset()
@@ -376,77 +406,49 @@ def main(cmd):
         save("config.json",cfg)
         print("Отправка отключена")
         return
-    if cmd=="notify":
-        import re
-        address=input("Email для локального sendmail (пусто — выключить): ").strip()
-        check(not address or re.fullmatch(r"[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+",address),"Проверьте адрес")
-        if address:
-            check(Path("/usr/sbin/sendmail").exists(),"На сервере нет sendmail")
-        Path("notify.txt").write_text(address)
-        if address:
-            from notifications import notify
-            notify(["Проверка уведомлений Saures Bridge"])
+    if cmd=="journal":
+        from panel import history
+        for row in history():
+            print(row["period"],row["portal"],row["account"],row["counter"],row["vals"],row["status"])
         return
+    if cmd=="notify":
+        from notifications import configure
+        return configure(input("Email для локального sendmail (пусто — выключить): ").strip())
     if cmd=="heat":
         from report import heat
         return heat(cfg)
     if cmd=="report":
         from report import inspect
         return inspect(cfg)
-    if cmd=="source":
-        check(len(cfg["objects"]) in (0,2),"Сначала укажите ровно два ID либо []")
-        s=Saures(cfg)
-        for o in s.call("user/objects")["objects"]:
-            print(o["id"],o.get("label"),o.get("house"),o.get("number"))
-            if o["id"] in cfg["objects"]:
-                for dt,m in s.meters(o["id"]):
-                    print(dt, {k:m.get(k) for k in ("meter_id","type","sn","unit","vals","state")})
+    if cmd in ("source","login","mos","mes"):
+        import catalog
+        if cmd=="login":
+            mos(True)
+        name={"source":"saures","login":"mos"}.get(cmd,cmd)
+        errors=[]
+        if name=="saures":
+            for o in catalog.source_data(cfg,errors):
+                print(o["id"],o["label"],o["address"])
+                for c in o["controllers"]:
+                    print("Контроллер",c)
+                for m in o["meters"]:
+                    print("Прибор",m)
+        else:
+            loader=catalog.mes_data if name=="mes" else catalog.mos_data
+            for t in loader(cfg,errors):
+                print({k:v for k,v in t.items() if k!="payer_code"})
+        for error in errors:
+            print(error)
         return
-    if cmd in ("login","mos"):
-        c=mos(cmd=="login")
-        for p in c.list_places():
-            print(p,c.get_device_info(p["user_place_id"]))
-        return
-    if cmd=="mes":
-        c=Mes(cfg)
-        for a in c.accounts:
-            print(a["nn_ls"],a.get("nm_provider"))
-            try:
-                d=c.history(a)
-                print({k:d[k] for k in d if k.startswith(("vl_t","nm_t","dt_indication","pr_zone"))})
-            except Exception as e:
-                print(report(e))
-        return
-    check(cmd in ("check","send","enable"),"setup | recover | setup-mos | setup-heat | heat | source | login | mos | mes | check | report | enable | pause | send | notify | web | version")
-    validate(cfg)
+    check(cmd in ("check","send","enable"),"setup | recover | setup-mos | setup-heat | heat | source | login | mos | mes | check | report | enable | pause | send | notify | journal | web | version")
     if cmd=="send":
         check(cfg["enabled"] is True,"Отправка выключена")
         if not 20<=now().day<=24:
             return
-    db=sqlite3.connect("journal.db")
-    db.execute("create table if not exists journal(k text primary key,state text,vals text)")
-    src=Saures(cfg)
-    clients={}
-    failed=False
-    for i,r in enumerate(cfg["routes"],1):
-        p=r["portal"]
-        try:
-            if p not in clients:
-                clients[p]=mos() if p=="mos" else Mes(cfg)
-            info=run_route(db,src,clients[p],r,cmd=="send")
-            emit(f"{i} · объект {cfg['objects'].index(r['object'])+1} · {p} · {r.get('kind','электричество')} · {info}")
-        except Exception as e:
-            failed=True
-            emit(f"{i} {p} · {report(e)}")
-    if cmd=="check" and "mos" in clients and not any(r["type"]==13 for r in cfg["routes"]):
-        from report import check_heat
-        try:
-            line=check_heat(cfg,src,clients["mos"])
-            if line:
-                emit(f"{len(cfg['routes'])+1} · объект 1 · mos · {line}")
-        except Exception as e:
-            failed=True
-            emit("Отопление · только чтение · "+report(e))
+    results=evaluate(cfg,cmd)
+    for x in results:
+        emit(f"{x['row']} · объект {x['object']} · {x['portal']} · {x['kind']} · {x['text']}")
+    failed=any(not x["ok"] for x in results)
     if cmd=="enable" and not failed:
         check(all(r.get("heat_verified") is True for r in cfg["routes"] if r["type"]==13),"Не подтверждены единицы тепла")
         if confirm("Разрешить реальную передачу перечисленных приборов?"):

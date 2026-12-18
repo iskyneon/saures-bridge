@@ -1,17 +1,7 @@
 """Interactive mapping. No portal writes."""
 from getpass import getpass
 from pathlib import Path
-from bridge import confirm, Saures, Mes, mos, save, validate, check, report
-
-def select(title, items, label):
-    print("\n"+title)
-    check(items, "Список пуст. Запустите sauresctl report")
-    for i,item in enumerate(items,1):
-        print(f"  {i}. {label(item)}")
-    while True:
-        n=input("Номер строки: ").strip()
-        if n.isdecimal() and 1<=int(n)<=len(items):
-            return items[int(n)-1]
+from bridge import confirm, mos, save, validate, check
 
 def login(cfg, portal, field):
     auth=cfg[portal]
@@ -23,168 +13,121 @@ def login(cfg, portal, field):
         Path("saures-session.json").unlink(missing_ok=True)
     check(auth[field] and auth["password"],"Пустой логин или пароль")
 
-def route(obj,m,portal,account,**extra):
-    typ=m["type"]["number"]
-    check(m.get("sn") and m["unit"] and m["vals"],"Нет номера, единицы или показания")
-    print("SAURES",m["sn"],m["unit"],list(enumerate(m["vals"])))
-    ids=[0]
-    if len(m["vals"])>1:
-        prompt="Индексы T1,T2,T3 через запятую (без суммы)" if typ==8 else "Индекс накопленного показания"
-        ids=[int(x) for x in input(prompt+" с нуля: ").split(",")]
-    limit={1:30,2:30,8:800,13:5}[typ]
-    return dict(object=obj,meter=m["meter_id"],type=typ,unit=m["unit"],sn=str(m["sn"]),
-                indices=ids,count=len(m["vals"]),limit=limit,portal=portal,account=str(account),**extra)
-
-def setup(cfg):
-    check(not cfg.get("enabled"),"Сначала отключите отправку командой sauresctl pause")
-    existing=bool(cfg.get("objects") and cfg.get("routes"))
-    login(cfg,"saures","email")
-    s=Saures(cfg)
-    objects=s.call("user/objects")["objects"]
-    ids=[]
-    for title in ("Объект 1 · вода, тепло и свет","Объект 2 · только свет"):
-        o=select(title,[x for x in objects if x["id"] not in ids],
-                 lambda x:" ".join(str(x.get(k,"")) for k in ("label","house","number","id")))
-        ids.append(o["id"])
-    cfg.update(objects=ids,enabled=False,routes=[])
-    login(cfg,"mes","login")
-    if not confirm("Сохранить входы и выбор объектов для диагностики, заменив старые привязки?"):
-        return
-    if not existing:
-        save("config.json",cfg)
-    meters={i:[m for _,m in s.meters(i)] for i in ids}
-    routes=water_routes(ids,meters)
-    mes=Mes(cfg)
-    for i,obj in enumerate(ids,1):
-        m=select(f"Электросчётчик объекта {i}",[m for m in meters[obj] if m["type"]["number"]==8],
-                 lambda x:f'{x["sn"]} · {x["vals"]} {x["unit"]}')
-        accounts=[a for a in mes.accounts if not any(r["portal"]=="mes" and r["account"]==str(a["nn_ls"]) for r in routes)]
-        a=select(f"Лицевой счёт объекта {i}",accounts,lambda x:f'{x["nn_ls"]} · {x["nm_provider"]} · {x.get("nm_ls_group_full","")}')
-        d=mes.history(a)
-        print("Последняя запись",d["dt_indication"],[(d.get("nm_t"+k),d.get("vl_t"+k)) for k in "123"])
-        routes.append(route(obj,m,"mes",a["nn_ls"],provider=a["nm_provider"]))
-    finish(cfg,routes)
-
-def finish(cfg,routes):
-    ids=cfg["objects"]
-    cfg["routes"]=routes
-    validate(cfg)
-    for r in routes:
-        print("Объект",ids.index(r["object"])+1,r["sn"],r["indices"],"→",r["portal"],r["account"],r.get("kind",""))
-    if confirm("Сохранить эти привязки без включения отправки?"):
-        save("config.json",cfg)
-        print("Сохранено. Выполните sauresctl check")
-
-def water_routes(ids,meters):
-    routes=[]
-    try:
-        try:
-            c=mos() if Path("cookies.json").exists() else mos(True)
-        except Exception as exc:
-            print("mos.ru:",report(exc))
-            if not confirm("Повторить вход по QR?"):
-                raise
-            c=mos(True)
-        place=select("Квартира первого объекта на mos.ru",c.list_places(),lambda p:str(p))
-        acc=place["user_place_id"]
-        devices=c.get_device_info(acc)
-        for m in meters[ids[0]]:
-            typ=m["type"]["number"]
-            if typ not in (1,2,13):
-                if typ==11:
-                    print("Тепло в кВт⋅ч требует отдельной сверки. Пропущено.")
+def setup(cfg, mode="all"):
+    """Use the same server-side catalog, matching and validation as the dashboard."""
+    import copy, catalog
+    check(not cfg.get("enabled"),"Сначала sauresctl pause")
+    work=copy.deepcopy(cfg)
+    if not work["objects"]:
+        work["routes"]=[]
+    work.setdefault("mes",{})
+    if mode=="all" or not work["saures"].get("password"):
+        login(work,"saures","email")
+    providers={"saures"}
+    if mode!="all" or confirm("Настроить воду или отопление через mos.ru?",Path("cookies.json").exists()):
+        if not Path("cookies.json").exists():
+            mos(True)
+        providers.add("mos")
+    if mode=="all" and confirm("Настроить электричество через МЭС?",bool(work["mes"].get("password"))):
+        login(work,"mes","login")
+        providers.add("mes")
+    snap=catalog.load(work,providers)
+    for name,errors in snap["errors"].items():
+        for error in errors:
+            print(name,error)
+    if "mes" in providers and not any(t["portal"]=="mes" for t in snap["targets"]) and snap["errors"]["mes"]:
+        check(False,"Проверьте вход в МЭС. Конфигурация сохранена без изменений")
+    objects=snap["objects"]
+    check(objects,"Нет доступных объектов SAURES")
+    for i,o in enumerate(objects,1):
+        print(i,o["label"],o["address"],"ID",o["id"])
+    answer=input("Номера объектов через запятую [Enter — все, 0 — снять все привязки]: ").strip()
+    rows=answer.split(",") if answer else range(1,len(objects)+1)
+    if answer=="0":
+        check(mode=="all","Снятие всех привязок доступно через setup")
+        return finish(cfg,dict(work,objects=[],routes=[]))
+    check(all(str(x).strip().isdecimal() and 1<=int(x)<=len(objects) for x in rows),"Проверьте номера объектов")
+    ids=[objects[int(x)-1]["id"] for x in rows]
+    check(len(ids)==len(set(ids)),"Повторный объект")
+    # Targeted commands leave unrelated routes intact, including unloaded providers.
+    def editing(r):
+        if mode=="all":
+            return r["portal"] in providers or r["object"] not in ids
+        return r["object"] in ids and r["portal"]=="mos" and (mode=="mos" or r["type"]==13)
+    keep=[r for r in work["routes"] if not editing(r)]
+    old=[r for r in work["routes"] if editing(r)]
+    links=[]
+    for o in objects:
+        if o["id"] not in ids:
+            continue
+        print(o["label"],o["address"])
+        for m in o["meters"]:
+            typ=m["type"]
+            if typ not in (1,2,8,13) or (mode=="heat" and typ!=13):
                 continue
-            hits=[(k,d) for k,d in devices.items() if m.get("sn") and str(d["number"])==str(m["sn"])]
-            if len(hits)!=1:
-                print("Нет однозначной пары на mos.ru:",m.get("sn"),m["type"]["name"])
+            choices=[t for t in snap["targets"] if t["type"]==typ and (typ==8 or t["sn"]==m["sn"])]
+            if not choices:
+                print(m["sn"],"· нет подходящего получателя")
                 continue
-            k,d=hits[0]
-            print(m["type"]["name"],m["sn"],m["vals"],m["unit"],"→ mos.ru",d["type"],d["current_reading"])
-            if confirm("Тип, номер и единицы совпадают?"):
-                r=route(ids[0],m,"mos",acc,counter=k,kind=d["type"])
-                if typ==13:
-                    if not confirm("Экспериментальная передача тепла. Оба кабинета используют Гкал?"):
-                        continue
-                    r["heat_verified"]=True
-                routes.append(r)
-    except Exception as e:
-        print("mos.ru:",report(e))
-        return []
-    return routes
+            print(m["kind"],m["sn"],list(enumerate(m["vals"])),m["unit"])
+            current=next((r for r in old if r["object"]==o["id"] and r["meter"]==m["id"]),None)
+            default=0
+            for i,t in enumerate(choices,1):
+                print(i,t["portal"],t["account"],t["address"],t.get("zones",t.get("kind")),t["vals"])
+                if current and current["account"]==t["account"] and current.get("counter")==t.get("counter"):
+                    default=i
+            n=input(f"Получатель, 0 — не передавать [{default}]: ").strip() or str(default)
+            check(n.isdecimal() and int(n)<=len(choices),"Проверьте номер получателя")
+            if not int(n):
+                continue
+            t=choices[int(n)-1]
+            idx=current["indices"] if int(n)==default else list(range(len(t["vals"])))
+            if len(m["vals"])>1:
+                default_idx=",".join(map(str,idx)) if int(n)==default or len(m["vals"])==len(t["vals"]) else ""
+                value=input(f"Индексы с нуля через запятую, без суммы [{default_idx}]: ").strip() or default_idx
+                check(value and all(x.strip().isdecimal() for x in value.split(",")),"Проверьте индексы")
+                idx=list(map(int,value.split(",")))
+            if typ==13 and not confirm("Экспериментальная передача. Номер и единицы Гкал совпадают?"):
+                check(not current,"Изменения отменены")
+                continue
+            links.append(dict(object=o["id"],meter=m["id"],target=t["key"],indices=idx))
+    proposed=catalog.propose(dict(work,routes=old),snap,dict(objects=ids,links=links,revision=snap["revision"],heat=True))
+    proposed["routes"]=keep+proposed["routes"]
+    if mode!="all":
+        proposed["objects"]=list(dict.fromkeys(work["objects"]+[l["object"] for l in links]))
+    finish(cfg,proposed)
+
+def finish(cfg,proposed):
+    validate(proposed)
+    for r in proposed["routes"]:
+        print("Объект",r["object"],r["sn"],r["indices"],"→",r["portal"],r["account"],r.get("kind",""))
+    if cfg["objects"]:
+        for r in cfg["routes"]:
+            if r not in proposed["routes"]:
+                print("Удаление или замена:",r["object"],r["sn"],r["account"])
+    if confirm("Сохранить настройки без включения отправки?"):
+        if Path("config.json").exists():
+            save("config.previous.json",cfg)
+        save("config.json",proposed)
+        cfg.update(proposed)
+        print("Сохранено. Отправка отключена.")
 
 def setup_mos(cfg):
-    check(not cfg.get("enabled"),"Сначала sauresctl pause")
-    validate(cfg)
-    ids=cfg["objects"]
-    s=Saures(cfg)
-    water=water_routes(ids,{ids[0]:[m for _,m in s.meters(ids[0])]})
-    check(water,"Нет подтверждённых пар mos.ru. Настройки не изменены")
-    keys={(r["object"],r["meter"]) for r in water}
-    keep=[r for r in cfg["routes"] if (r["object"],r["meter"]) not in keys]
-    finish(cfg,keep+water)
-
-def recover(cfg):
-    """Propose unique tariff matches from live readings. Never submit."""
-    from decimal import Decimal
-    ids=cfg["objects"]
-    check(not cfg.get("enabled") and not cfg["routes"] and len(set(ids))==len(ids)==2,
-          "Восстановление только для двух выбранных объектов без сохранённых привязок")
-    src=Saures(cfg)
-    mes=Mes(cfg)
-    history=[(a,mes.history(a)) for a in mes.accounts]
-    proposals=[]
-    for i,obj in enumerate(ids,1):
-        meters=[m for _,m in src.meters(obj) if m["type"]["number"]==8]
-        check(len(meters)==1,"Нет единственного электросчётчика. Используйте setup")
-        m=meters[0]
-        vals=m["vals"]
-        check(1<=len(vals)<=3,"Нужна ручная сверка тарифов через setup")
-        matches=[]
-        for a,d in history:
-            zones=[j for j in range(1,4) if d.get(f"vl_t{j}") not in (None,"")]
-            if zones!=list(range(1,len(vals)+1)):
-                continue
-            old=[d[f"vl_t{j}"] for j in zones]
-            diffs=[Decimal(str(v))-Decimal(str(p)) for v,p in zip(vals,old)]
-            if all(-1<x<=800 for x in diffs):
-                matches.append((a,old,diffs))
-        check(len(matches)==1,"Неоднозначное совпадение. Используйте sauresctl setup")
-        a,old,diffs=matches[0]
-        print(f"Объект {i} · прибор {m['sn']} → ЛС {a['nn_ls']}")
-        for j,(v,p,delta) in enumerate(zip(vals,old,diffs),1):
-            print(f"T{j} · SAURES {v} · кабинет {p}", "· ниже принятого" if delta<0 else "")
-        check(m["sn"] and m["unit"],"Нет номера или единиц")
-        proposals.append(dict(portal="mes",account=str(a["nn_ls"]),provider=a["nm_provider"],
-            object=obj,meter=m["meter_id"],sn=str(m["sn"]),type=8,unit=m["unit"],
-            count=len(vals),indices=list(range(len(vals))),limit=800))
-    finish(cfg,proposals)
+    setup(cfg,"mos")
 
 def setup_heat(cfg):
-    """Bind the primary utility service without changing existing meters."""
-    from report import heat_line,utility_history
-    from bridge import now,only
-    check(not cfg.get("enabled"),"Сначала sauresctl pause")
-    validate(cfg)
-    check(not any(r["type"]==13 for r in cfg["routes"]),"Тепло уже привязано. Выполните sauresctl check")
-    account=only(set(r["account"] for r in cfg["routes"] if r["portal"]=="mos"))
-    obj=cfg["objects"][0]
-    meters=Saures(cfg).meters(obj)
-    m=only(m for _,m in meters if m["type"]["number"]==13)
-    c=mos()
-    p=only(x for x in c.list_places() if x["user_place_id"]==account)
-    data=c.read_service_counters(p)
-    save("cookies.json",c.get_session_cookies())
-    print(heat_line(data,p,meters,now().strftime("%Y-%m")))
-    d,_=utility_history(data,p,str(m["sn"]))
-    check(d.get("inspection_status")=="OK","Проверьте поверку прибора")
-    print("Квартира",p["flat"],"· прибор",m["sn"],"· Гкал · поверка",d.get("inspection_date"))
-    print("Формат отправки основан на клиенте для воды. Приём тепла пока не проверен.")
-    if not confirm("Добавить отопление к будущим отправкам после общего включения?"):
-        print("Без изменений")
-        return
-    r=route(obj,m,"mos",account,kind="Отопление",counter=str(d["id"]),
-            backend="utility",flat=str(p["flat"]),payer_code=str(p["paycode"]),heat_verified=True)
-    cfg["routes"].append(r)
-    validate(cfg)
-    save("config.json",cfg)
-    print("Тепло добавлено. Отправка отключена. Выполните sauresctl check")
+    setup(cfg,"heat")
+
+def recover(cfg):
+    import catalog
+    check(not cfg.get("enabled") and cfg["objects"] and not cfg["routes"],
+          "Для подбора нужны выбранные объекты без сохранённых привязок")
+    snap=catalog.load(cfg,{"saures","mes"})
+    body=catalog.suggest(snap,cfg["objects"])
+    proposed=catalog.propose(cfg,snap,body)
+    for link in body["links"]:
+        obj=next(o for o in snap["objects"] if o["id"]==link["object"])
+        m=next(m for m in obj["meters"] if m["id"]==link["meter"])
+        t=next(t for t in snap["targets"] if t["key"]==link["target"])
+        print(obj["label"],m["sn"],m["vals"],"→",t["account"],t["address"],t["vals"])
+    finish(cfg,proposed)

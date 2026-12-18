@@ -60,7 +60,7 @@ function allowDiscard(){return !dirty||confirm("Отменить несохра�
 function targetOf(r){return cat.targets.find(t=>t.account===r.account&&t.portal===r.portal&&t.counter===r.counter&&t.type===r.type&&(t.portal==="mes"||t.sn===r.sn))}
 function saved(o,m){return st.routes.find(r=>r.object===o.id&&r.meter===m.id&&r.sn===m.sn&&r.type===m.type)}
 function resetDraft(){
- draft={};ids=st.objects.length===2?[...st.objects]:[0,0];dirty=false;
+ draft={};ids=[...st.objects];dirty=false;
  for(let o of cat.objects)for(let m of o.meters){
   const r=saved(o,m);if(!r)continue;
   const t=targetOf(r);draft[oid(o,m)]={target:t?.key||"missing",indices:[...r.indices]}
@@ -92,7 +92,7 @@ function overview(){
  const o=cat.objects.find(x=>x.id===selected);
  if(!o)return empty("Подключите источник данных","После входа в SAURES здесь появятся приборы.",btn("nav:plugs","К подключениям","primary"));
  const meters=o.meters.filter(m=>types[m.type]).sort((a,b)=>a.type-b.type);
- const active=st.objects.includes(o.id);
+ const active=st.routes.some(r=>r.object===o.id);
  let html='<div class="between"><h2>'+E(o.label)+'</h2>'+pill(active?"Выбран для передачи":"Только просмотр",active?"info":"")+"</div><p style='margin:5px 0 16px'>"+E(o.address)+"</p>";
  if(!meters.length)return html+empty("Нет показаний","Для объекта не загружены поддерживаемые приборы.")+controllers(o);
  html+='<div class="grid">'+meters.map(m=>{
@@ -111,19 +111,21 @@ function overview(){
 }
 function objects(){
  if(!cat.objects.length)return empty("Нет объектов","Проверьте данные для входа в SAURES.");
- return '<div class="cols">'+cat.objects.map(o=>'<section class="box"><div class="between"><div class="identity">'+sym("object")+'<h2>'+E(o.label)+'</h2></div>'+pill(st.objects.includes(o.id)?"Выбран":"Просмотр",st.objects.includes(o.id)?"info":"")+'</div><p>'+E(o.address)+'</p>'+key("Контроллеров",o.controllers.length)+key("Приборов и датчиков",o.meters.length)+key("Привязок",st.routes.filter(r=>r.object===o.id).length)+btn("open:"+o.id,"Открыть","link","arrow")+'</section>').join("")+'</div>'+btn("nav:map","Выбрать для передачи","primary")
+ return '<div class="cols">'+cat.objects.map(o=>'<section class="box"><div class="between"><div class="identity">'+sym("object")+'<h2>'+E(o.label)+'</h2></div>'+pill(st.routes.some(r=>r.object===o.id)?"Выбран":"Просмотр",st.routes.some(r=>r.object===o.id)?"info":"")+'</div><p>'+E(o.address)+'</p>'+key("Контроллеров",o.controllers.length)+key("Приборов и датчиков",o.meters.length)+key("Привязок",st.routes.filter(r=>r.object===o.id).length)+btn("open:"+o.id,"Открыть","link","arrow")+'</section>').join("")+'</div>'+btn("nav:map","Выбрать для передачи","primary")
 }
 function mapping(){
  if(!cat.objects.length)return empty("Нет объектов","Подключите SAURES и загрузите данные.",btn("nav:plugs","Подключения","primary"));
- const pick=(i,title)=>'<label>'+title+'<select data-object="'+i+'">'+option(0,"Выберите объект",!ids[i])+cat.objects.map(o=>option(o.id,o.label+" · "+o.address,ids[i]===o.id)).join("")+'</select></label>';
+ const choices=cat.objects.map(o=>'<label class="choice"><input type="checkbox" data-object="'+E(o.id)+'" '+(ids.includes(o.id)?"checked":"")+'><span><strong>'+E(o.label)+'</strong><small>'+E(o.address||o.id)+'</small></span></label>').join("");
  let html=(st.enabled?'<div class="notice warn">Для изменения привязок приостановите передачу. '+btn("pause","Приостановить","link")+'</div>':"")+
- '<section class="box cols">'+pick(0,"Объект 1 · вода, тепло и свет")+pick(1,"Объект 2 · электричество")+'</section>';
- if(ids[0]&&ids[0]===ids[1])return html+'<div class="notice warn">Выберите разные объекты.</div>';
+ '<section class="box"><div class="between"><h2>Объекты · '+ids.length+' из '+cat.objects.length+'</h2><div class="row">'+btn("all","Выбрать все","link")+btn("none","Снять выбор","link")+'</div></div><div class="cols">'+choices+'</div>'+
+ (!st.routes.length&&ids.length&&cat.targets.some(t=>t.portal==="mes")?btn("recover","Предложить счета МЭС","link"):"")+'</section>';
+ if(!ids.length)html+='<p>Выберите объекты для сопоставления. Без привязок доступен только просмотр.</p>';
  let count=0;
- for(let [i,id] of ids.entries()){
-  const o=cat.objects.find(x=>x.id===id);if(!o)continue;
+ for(const id of ids){
+  const o=cat.objects.find(x=>x.id===id);if(!o){html+='<p class="notice warn">Объект '+E(id)+' недоступен. Обновите данные или снимите выбор со всех объектов и выберите нужные.</p>';continue}
   html+=heading(o.label,'<small>'+E(o.address)+'</small>');
-  for(const m of o.meters.filter(x=>i?x.type===8:types[x.type])){
+  if(!o.meters.some(m=>types[m.type]))html+='<p>Нет поддерживаемых приборов для передачи.</p>';
+  for(const m of o.meters.filter(x=>types[x.type])){
    const k=oid(o,m),d=draft[k]||{},valid=cat.targets.filter(t=>m.type===t.type&&(m.type===8||m.sn===t.sn));
    const t=valid.find(x=>x.key===d.target);
    if(t)count++;
@@ -137,15 +139,15 @@ function mapping(){
    html+='</div>';
   }
  }
- return html+'<div class="box between sticky"><div><strong>Выбрано приборов · '+count+'</strong><small>Нужен один счёт МЭС для каждого объекта</small></div><div class="row">'+btn("reset","Сбросить правки")+btn("preview","Проверить привязки","primary","check")+'</div></div>'
+ return html+'<div class="box between sticky"><div><strong>Выбрано приборов · '+count+'</strong><small>Передаются только привязанные приборы</small></div><div class="row">'+btn("reset","Сбросить правки")+btn("preview","Проверить привязки","primary","check")+'</div></div>'
 }
 function proposal(){
  let links=[];
- for(let [i,id] of ids.entries()){
+ for(const id of ids){
   const o=cat.objects.find(o=>o.id===id);
-  if(!o)throw Error("Укажите оба объекта");
+  if(!o)throw Error("Выбранный объект недоступен. Обновите данные");
   for(let m of o.meters){
-   if(i&&m.type!==8)continue;
+
    const d=draft[oid(o,m)];
    if(d?.target)links.push({...d,object:id,meter:m.id})
   }
@@ -155,15 +157,16 @@ function proposal(){
 function connections(){
  return '<div class="trio">'+[["saures","SAURES","Загрузка объектов, показаний и контроллеров"],["mos","mos.ru","Вода и отопление · вход по QR"],["mes","Мосэнергосбыт","Электричество · лицевые счета и тарифы"]].map(([k,title,hint])=>{
   const errors=cat.errors[k]||[];
-  return '<section class="box"><div class="between"><h2>'+title+'</h2>'+(errors.length?pill("Проверить","warn"):cat.stamp?pill("Доступен","ok"):pill("Нет проверки"))+'</div><p>'+hint+'</p><p style="overflow-wrap:anywhere">'+E(k==="mos"?(st.logins.mos?"Сессия сохранена":"Требуется вход"):st.logins[k]||"Не настроено")+'</p>'+btn(k==="mos"?"qr":"credentials:"+k,k==="mos"?"Войти по QR":"Настроить")+'</section>'
+  return '<section class="box"><div class="between"><h2>'+title+'</h2>'+(errors.length?pill("Проверить","warn"):!st.logins[k]?pill("Не подключён"):cat.stamp?pill("Доступен","ok"):pill("Нет проверки"))+'</div><p>'+hint+'</p><p style="overflow-wrap:anywhere">'+E(k==="mos"?(st.logins.mos?"Сессия сохранена":"Требуется вход"):st.logins[k]||"Не настроено")+'</p>'+btn(k==="mos"?"qr":"credentials:"+k,k==="mos"?"Войти по QR":"Настроить")+'</section>'
  }).join("")+'</div>'+heading("Приборы и лицевые счета")+(cat.targets.length?table(["Кабинет","Получатель","Адрес","Последняя запись","Показания"],cat.targets.map(t=>[E(portal(t)),E(t.portal==="mes"?t.account:t.kind+" · "+t.sn),'<div class="long">'+E(t.address)+'</div>',date(t.date),nums(t.vals)])):empty("Список пуст","Загрузите данные кабинетов."))
 }
 function schedule(){
  const ready=st.enabled&&st.timer;
  let html='<div class="box"><div class="between"><h2>Ежемесячная отправка</h2>'+pill(ready?"Включена":st.enabled?"Таймер выключен":"На паузе",ready?"ok":"")+'</div><p>С 20 по 24 число в 12:00 по Москве. Уже принятые показания пропускаются.</p>'+key("Таймер systemd",st.timer?"Работает":"Остановлен")+key("Привязанных приборов",st.routes.length)+key("Адрес кабинета",st.host+" · порт "+st.port);
  if(!st.timer)html+='<p class="notice warn">Запустите на сервере <code>systemctl enable --now saures-bridge.timer</code></p>';
- html+='<div class="row" style="margin-top:16px">'+btn("check","Проверить без отправки","primary","check")+(st.enabled?btn("pause","Приостановить","danger"):st.timer?btn("enable","Включить по расписанию"):"")+'</div></div>';
- if(checks.length)html+=heading("Результат проверки")+checks.map(x=>'<div class="box"><div class="row">'+pill(x.ok?"Проверено":"Ошибка",x.ok?"ok":"bad")+'<strong>'+E(st.routes[x.row-1]?.kind||"Электричество")+' · '+E(cat.objects.find(o=>o.id===st.routes[x.row-1]?.object)?.label)+'</strong></div><p>'+E(x.text)+'</p></div>').join("");
+ html+='<div class="row" style="margin-top:16px">'+btn("check","Проверить без отправки","primary","check")+(st.enabled?btn("pause","Приостановить","danger")+btn("send","Передать сейчас"):st.routes.length?btn("enable","Разрешить передачу"):"")+'</div></div>';
+ html+='<div class="box"><div class="between"><h2>Диагностика и уведомления</h2><div class="row">'+btn("report","Отчёт")+btn("heat","Отопление")+btn("email","Уведомления")+'</div></div>'+key("Email",st.email||"Отключены")+'</div>';
+ if(checks.length)html+=heading("Результаты")+checks.map(x=>'<div class="box"><div class="row">'+pill(x.ok?"Проверено":"Ошибка",x.ok?"ok":"bad")+'<strong>'+E(x.kind)+" "+E(x.sn||"")+' · '+E(cat.objects.find(o=>o.id===x.object)?.label||x.object||"")+'</strong></div><p>'+E(x.text)+'</p></div>').join("");
  return html
 }
 function journal(){
@@ -193,7 +196,7 @@ document.addEventListener("change",e=>{
   if(dirty&&page==="map"){el.value=selected;notice("Сначала сохраните или сбросьте изменения");return}
   selected=+el.value;navigate("overview");return
  }
- if(d.object!=null)ids[+d.object]=+el.value;
+ if(d.object!=null)ids=el.checked?[...ids,+d.object]:ids.filter(id=>id!==+d.object);
  else if(d.target){
   const t=cat.targets.find(x=>x.key===el.value);
   const m=cat.objects.flatMap(o=>o.meters.map(m=>[oid(o,m),m])).find(x=>x[0]===d.target)?.[1];
@@ -212,6 +215,19 @@ document.addEventListener("click",ev=>{
   if(cmd==="open")selected=+arg;
   navigate(cmd==="nav"?arg:"overview");return
  }
+ if(cmd==="all"||cmd==="none"){ids=cmd==="all"?cat.objects.map(o=>o.id):[];dirty=true;render();return}
+ if(cmd==="recover"){if(dirty&&Object.values(draft).some(x=>x.target)&&!confirm("Заменить ручной выбор совпавших счетов МЭС?"))return;run("Ищем совпадения",async()=>{
+  const res=await api("recover",proposal());
+  for(const x of res.links)draft[x.object+"-"+x.meter]=x;
+  dirty=true;render();notice("Подобрано счетов: "+res.links.length+". Проверьте адреса и тарифы перед сохранением.")
+ });return}
+ if(cmd==="report"||cmd==="heat"){run("Диагностика",async()=>{
+  const res=await api(cmd,{config:st.revision});modal("Диагностика","<pre>"+E(res.text)+"</pre>",btn("close","Закрыть"))
+ });return}
+ if(cmd==="email"){modal("Уведомления",'<label>Email<input type="email" id="mail" value="'+E(st.email||"")+'"></label><p>Для отключения оставьте поле пустым. При сохранении адреса будет отправлено пробное письмо через sendmail.</p>',btn("close","Отмена")+btn("notify","Сохранить","primary"));return}
+ if(cmd==="notify"){run("Настройка уведомлений",async()=>{st=await api("notify",{config:st.revision,email:$("#mail").value,confirmed:true});dialog.close();render()});return}
+ if(cmd==="send"){if(dirty){notice("Сначала сохраните или сбросьте изменения");return}modal("Передать показания сейчас?",'<p>Будет выполнена реальная отправка с 20 по 24 число по Москве. Уже принятые показания пропускаются.</p>'+st.routes.map(r=>key(r.sn,portal(r)+" · "+r.account)).join(""),btn("close","Отмена")+btn("submitReadings","Передать","primary"));return}
+ if(cmd==="submitReadings"){dialog.close();run("Передача показаний",async()=>{const res=await api("send",{config:st.revision,confirmed:true});st=res.state;checks=res.results;render()});return}
  if(cmd==="reset"){resetDraft();render();return}
  if(cmd==="logout"){if(allowDiscard())run("Выход",async()=>{await api("logout");dirty=false;location.reload()});return}
  if(cmd==="refresh"){if(allowDiscard())run("Загружаем данные из кабинетов…",refresh);return}
@@ -225,14 +241,14 @@ document.addEventListener("click",ev=>{
  if(cmd==="preview"){run("Проверяем привязки",async()=>{
   preview=proposal();const res=await api("preview",preview);
   const removed=st.routes.filter(a=>!res.routes.some(b=>a.object===b.object&&a.meter===b.meter&&a.account===b.account&&a.counter===b.counter));
-  modal("Подтвердите привязки",res.routes.map(r=>key((r.kind||"Электричество")+" · "+r.sn,portal(r)+" · "+(r.portal==="mes"?r.account+" ["+r.indices.join(",")+"]":r.sn))).join("")+
+  modal("Подтвердите привязки",res.routes.map(r=>key((cat.objects.find(o=>o.id===r.object)?.label||r.object)+" · "+(r.kind||"Электричество")+" · "+r.sn,portal(r)+" · "+r.account+" · "+(targetOf(r)?.address||"")+" ["+r.indices.join(",")+"]")).join("")+
    (removed.length?'<p class="notice warn">Будут заменены или удалены связи приборов '+removed.map(r=>E(r.sn)).join(", ")+'</p>':"")+
    (res.routes.some(r=>r.type===13)?'<p class="notice warn">Отопление · экспериментальная передача. Сверьте номер и единицы Гкал.</p>':"")+
    '<p>Сохранение заменит список привязок. Отправка останется выключенной.</p>',btn("close","Назад")+btn("save","Сохранить привязки","primary"))
  });return}
  if(cmd==="save"){run("Сохраняем",async()=>{st=await api("save",{...preview,confirmed:true});checks=[];dialog.close();resetDraft();render();notice("Привязки сохранены. Отправка выключена.")});return}
  if(cmd==="pause"){run("Отключаем отправку",async()=>{st=await api("pause");render();notice("Автопередача отключена. Привязки можно изменить.")});return}
- if(cmd==="enable"){modal("Включить передачу?",'<p>После проверки служба сможет передавать реальные показания по сохранённым привязкам. Приборов: '+st.routes.length+'.</p>',btn("close","Отмена")+btn("activate","Включить","primary"));return}
+ if(cmd==="enable"){modal("Включить передачу?",'<p>После проверки реальная отправка будет разрешена. '+(st.timer?"Таймер активен.":"Таймер выключен. Для расписания запустите его на сервере.")+' Приборов: '+st.routes.length+'.</p>',btn("close","Отмена")+btn("activate","Включить","primary"));return}
  if(cmd==="check"||cmd==="activate"){
   if(dirty){notice("Сначала сохраните или сбросьте изменения");return}
   dialog.close();run("Сверяем показания без отправки…",async()=>{

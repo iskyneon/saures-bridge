@@ -43,31 +43,9 @@ def history():
 def state(cfg):
     return dict(routes=catalog.public_routes(cfg),objects=cfg["objects"],enabled=cfg["enabled"],
                 revision=revision(),timer=timer(),journal=history(),host=settings()["ip"],port=settings()["port"],
+                email=Path("notify.txt").read_text().strip() if Path("notify.txt").exists() else "",
                 version=(ROOT/"VERSION").read_text().strip(),
-                logins=dict(saures=cfg["saures"]["email"],mes=cfg["mes"]["login"],mos=Path("cookies.json").exists()))
-
-def preflight(cfg):
-    b.validate(cfg)
-    src=b.Saures(cfg)
-    clients={}
-    db=sqlite3.connect("journal.db")
-    db.execute("create table if not exists journal(k text primary key,state text,vals text)")
-    results=[]
-    try:
-        for i,r in enumerate(cfg["routes"],1):
-            p=r["portal"]
-            try:
-                if p not in clients:
-                    clients[p]=b.mos() if p=="mos" else b.Mes(cfg)
-                text=b.run_route(db,src,clients[p],r,False)
-                ok=True
-            except Exception as e:
-                text=report(e)
-                ok=False
-            results.append(dict(row=i,ok=ok,text=text))
-    finally:
-        db.close()
-    return results
+                logins=dict(saures=cfg["saures"]["email"],mes=cfg.get("mes",{}).get("login",""),mos=Path("cookies.json").exists()))
 
 def qr_action(token,cmd,body):
     global qr
@@ -143,9 +121,34 @@ def dispatch(cmd,body,token):
         save("config.json",cfg)
         snapshot.clear()
         return state(cfg)
-    if cmd in ("preview","save"):
+    if cmd in ("report","heat"):
+        import io, contextlib, report as diagnostics
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            (diagnostics.inspect if cmd=="report" else diagnostics.heat)(cfg)
+        return dict(text=out.getvalue())
+    if cmd=="notify":
+        from notifications import configure
+        check(body.get("confirmed") is True,"Подтвердите настройку")
+        configure(body["email"].strip())
+        return state(cfg)
+    if cmd=="send":
+        check(body.get("confirmed") is True,"Подтвердите отправку")
+        results=b.evaluate(cfg,"send")
+        from notifications import notify
+        try:
+            notify([str(x["object"])+" · "+x["kind"]+" · "+x["text"] for x in results])
+        except Exception:
+            results.append(dict(kind="Уведомления",ok=False,text="Не удалось отправить письмо"))
+        return dict(state=state(cfg),results=results)
+    if cmd in ("preview","save","recover"):
         check(snapshot.get("config")==revision(),"Обновите данные перед сопоставлением")
         check((b.now()-b.datetime.fromisoformat(snapshot["stamp"])).total_seconds()<1800,"Обновите данные, прошло 30 минут")
+        if cmd=="recover":
+            check(not catalog.public_routes(cfg) and body["revision"]==snapshot["revision"],"Проверьте сохранённые привязки")
+            body=catalog.suggest(snapshot,body["objects"])
+            catalog.propose(cfg,snapshot,body)
+            return dict(links=body["links"])
         proposed=catalog.propose(cfg,snapshot,body)
         if cmd=="preview":
             return dict(routes=catalog.public_routes(proposed))
@@ -155,9 +158,9 @@ def dispatch(cmd,body,token):
         snapshot["config"]=revision()
         return state(proposed)
     if cmd in ("check","enable"):
-        results=preflight(cfg)
+        results=b.evaluate(cfg,cmd)
         if cmd=="enable":
-            check(body.get("confirmed") is True and timer(),"Проверьте таймер и подтверждение")
+            check(body.get("confirmed") is True,"Подтвердите включение")
             check(all(r.get("heat_verified") is True for r in cfg["routes"] if r["type"]==13),"Не подтверждено тепло")
             if all(x["ok"] for x in results):
                 prior=revision()

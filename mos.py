@@ -965,6 +965,8 @@ class MosRuClient:
         """
         result: dict[str, dict] = {}
         for place in self._counters_payload(user_place_id):
+            if str(place.get("userPlaceId", user_place_id)) != str(user_place_id):
+                continue
             for c in place.get("activeCounters") or []:
                 counter_id = str(c.get("counterId") or "")
                 if not counter_id or counter_id in result:

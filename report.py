@@ -2,7 +2,7 @@ from bridge import values, now, only, Stop, save, check, Saures, mos, Mes, repor
 
 def inspect(cfg):
     objects=cfg["objects"]
-    check(len(set(objects))==len(objects)==2,"Укажите два объекта в config.json")
+    from pathlib import Path
     numbers=[]
     def alias(sn):
         if not sn:
@@ -12,20 +12,23 @@ def inspect(cfg):
         return "M"+str(numbers.index(str(sn))+1)
     try:
         s=Saures(cfg)
-        for i,obj in enumerate(objects,1):
+        for i,obj in enumerate(objects or [o["id"] for o in s.call("user/objects")["objects"]],1):
             for dt,m in s.meters(obj):
                 print("SAURES",i,alias(m.get("sn")),m["type"]["number"],m["unit"],"vals",len(m["vals"]),"state",m["state"]["number"])
     except Exception as e:
         print("SAURES",report(e))
-    try:
-        c=mos()
-        for i,p in enumerate(c.list_places(),1):
-            devices=c.get_device_info(p["user_place_id"])
-            print("mos.ru",i,len(devices))
-            for d in devices.values():
-                print(alias(d["number"]),d["type"],"readonly",d["readonly"])
-    except Exception as e:
-        print("mos.ru",report(e))
+    if Path("cookies.json").exists():
+        try:
+            c=mos()
+            for i,p in enumerate(c.list_places(),1):
+                devices=c.get_device_info(p["user_place_id"])
+                print("mos.ru",i,len(devices))
+                for d in devices.values():
+                    print(alias(d["number"]),d["type"],"readonly",d["readonly"])
+        except Exception as e:
+            print("mos.ru",report(e))
+    if not cfg.get("mes",{}).get("password"):
+        return
     try:
         c=Mes(cfg)
         for i,a in enumerate(c.accounts,1):
@@ -40,13 +43,19 @@ def inspect(cfg):
 
 def heat(cfg):
     """Diagnose both portal views. No reading is ever submitted."""
-    accounts={r["account"] for r in cfg["routes"] if r["portal"]=="mos"}
-    check(len(accounts)==1,"Сначала привяжите квартиру через setup-mos")
-    account=next(iter(accounts))
+    pairs=dict.fromkeys((r["object"],r["account"]) for r in cfg["routes"] if r["portal"]=="mos" and r["object"] in cfg["objects"])
+    check(pairs,"Сначала сопоставьте приборы mos.ru")
+    results=[]
+    for obj,account in pairs:
+        print("Объект",obj)
+        results.append(heat_pair(cfg,obj,account))
+    return int(any(results))
+
+def heat_pair(cfg,obj,account):
     meters=[]
     failed=False
     try:
-        raw=Saures(cfg).meters(cfg["objects"][0])
+        raw=Saures(cfg).meters(obj)
         meters=[dict(sn=m.get("sn"),type=m["type"]["number"],unit=m["unit"],count=len(m["vals"]))
                 for _,m in raw if m["type"]["number"] in (11,13)]
         for i,m in enumerate(meters,1):
@@ -73,7 +82,9 @@ def heat(cfg):
         print("Услуга mos.ru · GET device · HTTP 200 · JSON")
         if meters:
             try:
-                print(heat_line(data,places[0],raw,now().strftime("%Y-%m")))
+                for row in raw:
+                    if row[1]["type"]["number"]==13:
+                        print(heat_line(data,places[0],[row],now().strftime("%Y-%m")))
             except Stop:
                 device_summary(data,meters)
                 raise
@@ -242,12 +253,22 @@ def heat_line(payload,place,meters,month):
         parts.append("проверьте статус поверки")
     return " · ".join(parts)
 
-def check_heat(cfg,source,client):
-    account=only(set(r["account"] for r in cfg["routes"] if r["portal"]=="mos"))
-    meters=source.meters(cfg["objects"][0])
-    if not any(m["type"]["number"]==13 for _,m in meters):
-        return None
-    place=only(p for p in client.list_places() if p["user_place_id"]==account)
-    data=client.read_service_counters(place)
-    save("cookies.json",client.get_session_cookies())
-    return heat_line(data,place,meters,now().strftime("%Y-%m"))
+def heat_checks(cfg,source,client):
+    mapped={(r["object"],r["meter"]) for r in cfg["routes"] if r["type"]==13}
+    pairs=dict.fromkeys((r["object"],r["account"]) for r in cfg["routes"] if r["portal"]=="mos")
+    for obj,account in pairs:
+        try:
+            rows=[row for row in source.meters(obj) if row[1]["type"]["number"]==13
+                  and (obj,row[1]["meter_id"]) not in mapped]
+            if not rows:
+                continue
+            place=only(p for p in client.list_places() if p["user_place_id"]==account)
+            data=client.read_service_counters(place)
+            save("cookies.json",client.get_session_cookies())
+            for row in rows:
+                sn=str(row[1].get("sn") or "")
+                if not any(str(d.get("number"))==sn for d in data["data"]["active"]):
+                    continue
+                yield obj,sn,heat_line(data,place,[row],now().strftime("%Y-%m")),True
+        except Exception as exc:
+            yield obj,"",report(exc),False

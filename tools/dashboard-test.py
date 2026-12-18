@@ -55,6 +55,14 @@ for(const tab of Object.keys(names)){
  if(!$("#page").children.length)throw Error(tab);
 }
 navigate("map");
+if(document.querySelectorAll("[data-object]").length!==4)throw Error("object list");
+document.querySelector('[data-object="1"]').click();
+if(proposal().objects.join(",")!=="2"||proposal().links.length!==1)throw Error("one object");
+document.querySelector('[data-do="all"]').click();
+if(proposal().objects.length!==4)throw Error("all objects");
+document.querySelector('[data-do="none"]').click();
+if(proposal().links.length||proposal().objects.length)throw Error("view only");
+resetDraft();render();
 if(document.querySelectorAll("select[data-target]").length!==5||proposal().links.length!==5)throw Error('routes');
 const tariff=$("select[data-source]");
 tariff.value="1";tariff.dispatchEvent(new Event('change',{bubbles:true}));

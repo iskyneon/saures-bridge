@@ -1,6 +1,6 @@
 """Restrict UI choices to the latest data from the three providers."""
 import copy
-import json
+from pathlib import Path
 import secrets
 from bridge import Saures, Mes, mos, now, report, save, validate, check, only
 from report import utility_history
@@ -9,7 +9,7 @@ def source_data(cfg,errors):
     src=Saures(cfg)
     objects=[]
     for o in src.call("user/objects")["objects"]:
-        obj=dict(id=o["id"],label=o.get("label") or "Объект",
+        obj=dict(id=o["id"],label=o.get("label") or f"Объект {o['id']}",
             address=" ".join(str(o.get(k) or "") for k in ("house","number")).strip(),meters=[],controllers=[])
         objects.append(obj)
         try:
@@ -74,11 +74,17 @@ def mos_data(cfg,errors):
     save("cookies.json",c.get_session_cookies())
     return targets
 
-def load(cfg):
+def load(cfg, providers=None):
     errors={}
     items={}
     for name,loader in (("saures",source_data),("mes",mes_data),("mos",mos_data)):
         errors[name]=[]
+        if providers is not None and name not in providers:
+            continue
+        required=any(r["portal"]==name for r in public_routes(cfg))
+        if not required and ((name=="mes" and not cfg.get("mes",{}).get("password")) or
+                             (name=="mos" and not Path("cookies.json").exists())):
+            continue
         try:
             if name!="mos":
                 check(cfg[name].get("password"),"Укажите логин и пароль")
@@ -110,7 +116,7 @@ def propose(cfg,snap,body):
     check(snap and snap["revision"]==body.get("revision"),"Данные изменились. Обновите список.")
     check(not cfg.get("enabled"),"Сначала приостановите передачу")
     ids=body["objects"]
-    check(isinstance(ids,list) and len(ids)==len(set(ids))==2,"Выберите два разных объекта")
+    check(isinstance(ids,list) and all(type(i)==int for i in ids) and len(ids)==len(set(ids)),"Проверьте список объектов")
     objects={i:only(o for o in snap["objects"] if o["id"]==i) for i in ids}
     for old in (cfg["routes"] if cfg.get("objects") else []):
         if old["object"] not in ids:
@@ -124,6 +130,7 @@ def propose(cfg,snap,body):
     routes=[]
     for link in body["links"]:
         obj=link["object"]
+        check(type(obj)==int and type(link["meter"])==int,"Проверьте идентификаторы")
         check(obj in objects,"Прибор вне выбранных объектов")
         m=only(x for x in objects[obj]["meters"] if x["id"]==link["meter"])
         t=only(x for x in snap["targets"] if x["key"]==link["target"])
@@ -133,7 +140,7 @@ def propose(cfg,snap,body):
         check(isinstance(idx,list) and len(idx)==len(t["vals"]),"Число тарифов не совпадает")
         r=dict(object=obj,meter=m["id"],type=typ,sn=m["sn"],unit=m["unit"],count=len(m["vals"]),
                indices=idx,account=t["account"],portal=t["portal"],limit={1:30,2:30,8:800,13:5}[typ])
-        old=next((x for x in cfg["routes"] if x["object"]==obj and x["meter"]==m["id"]
+        old=next((x for x in (cfg["routes"] if cfg.get("objects") else []) if x["object"]==obj and x["meter"]==m["id"]
                   and x["sn"]==m["sn"] and x["account"]==t["account"]),None)
         if old:
             r["limit"]=old["limit"]
@@ -141,7 +148,7 @@ def propose(cfg,snap,body):
             check(t["portal"]=="mes","Нужен счёт МЭС")
             r["provider"]=t["provider"]
         else:
-            check(obj==ids[0] and t["portal"]=="mos" and t["sn"]==m["sn"],"Квартира или серийный номер не совпадают")
+            check(t["portal"]=="mos" and t["sn"]==m["sn"],"Квартира или серийный номер не совпадают")
             r.update(kind=t["kind"],counter=t["counter"])
             if typ==13:
                 check(body.get("heat") is True and t.get("inspection")=="OK","Подтвердите тепло и проверьте поверку")
@@ -150,3 +157,22 @@ def propose(cfg,snap,body):
     result=dict(cfg,objects=ids,routes=routes,enabled=False)
     validate(result)
     return result
+
+def suggest(snap,ids):
+    """Only unambiguous electricity suggestions, for manual review."""
+    from decimal import Decimal
+    links=[]
+    for o in snap["objects"]:
+        if o["id"] not in ids:
+            continue
+        for m in o["meters"]:
+            vals=m["vals"]
+            if m["type"]!=8 or not 1<=len(vals)<=3:
+                continue
+            hits=[t for t in snap["targets"] if t["portal"]=="mes" and len(t["vals"])==len(vals)
+                  and all(-1<Decimal(str(v))-Decimal(str(p))<=800 for v,p in zip(vals,t["vals"]))]
+            if len(hits)==1:
+                links.append(dict(object=o["id"],meter=m["id"],target=hits[0]["key"],indices=list(range(len(vals)))))
+    check(links,"Нет однозначных совпадений МЭС. Выберите получателей вручную")
+    check(len({l["target"] for l in links})==len(links),"Неоднозначный счёт МЭС. Проверьте вручную")
+    return dict(objects=ids,links=links,revision=snap["revision"])

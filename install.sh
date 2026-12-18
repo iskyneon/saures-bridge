@@ -12,7 +12,10 @@ install -m 644 VERSION bridge.py wizard.py panel.py webconfig.py catalog.py dash
 install -d -m 700 -o saures-bridge /var/lib/saures-bridge
 cfg=/var/lib/saures-bridge/config.json
 if [ ! -e "$cfg" ]; then
-    install -o saures-bridge -m 600 example.json "$cfg"
+    initial=$(mktemp)
+    python3 -c 'import json; print(json.dumps(dict(json.load(open("example.json")),routes=[])))' > "$initial"
+    install -o saures-bridge -m 600 "$initial" "$cfg"
+    rm -f "$initial"
 fi
 install -m 644 saures-bridge.timer saures-bridge.service saures-bridge-web.service /etc/systemd/system/
 install -m 755 sauresctl /usr/local/bin/

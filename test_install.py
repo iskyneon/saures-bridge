@@ -1,7 +1,7 @@
 import os, json, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
-import bridge, panel, wizard
+import bridge, panel, wizard, catalog
 
 ROOT=Path(__file__).resolve().parent
 
@@ -60,26 +60,35 @@ class Integration(unittest.TestCase):
         s.meters.side_effect=meters
         m=Mock()
         m.accounts=[dict(nn_ls=x,nm_provider="МЭС") for x in ["LS1","LS2"]]
-        m.history.return_value={"dt_indication":"2026-01-01"}
+        s.sensors={i:[] for i in [101,202,303,404]}
+        m.history.side_effect=[dict(dt_indication="2026-01-01",vl_t1=1,vl_t2=2,vl_t3=3),dict(dt_indication="2026-01-01",vl_t1=1)]
         c=Mock()
-        c.list_places.return_value=[dict(user_place_id="P")]
-        c.get_device_info.return_value={r["counter"]:dict(number=r["sn"],type=r["kind"],current_reading=1) for r in self.cfg["routes"][:3]}
-        answers=["email","1","1","login","y","1","y","y","y","y","1","1","0,1,2","1","1","y"]
-        with patch.object(wizard,"Saures",return_value=s),patch.object(wizard,"Mes",return_value=m),patch.object(wizard,"mos",return_value=c),patch.object(wizard,"getpass",return_value="test"),patch("builtins.input",side_effect=answers),patch("builtins.print"):
-            wizard.setup(dict(self.cfg))
+        c.list_places.return_value=[dict(user_place_id="P",address="Adr",flat="1",paycode="AB")]
+        c.get_device_info.return_value={r["counter"]:dict(number=r["sn"],type=r["kind"],current_reading=1,
+            readonly=False,reading_period="2026-01-01") for r in self.cfg["routes"][:2]}
+        c.get_session_cookies.return_value={}
+        c.read_service_counters.return_value=dict(code="SUCCESS",data=dict(address=dict(flat="1"),
+            active=[dict(number="A13",model=dict(**{"class":"heat"}),id="heat",inspection_status="OK",readings=[])]))
+        Path("cookies.json").write_text("{}")
+        answers=["email","y","y","login","1,2","1","1","1","y","1","","2","y"]
+        with patch.object(catalog,"Saures",return_value=s),patch.object(catalog,"Mes",return_value=m),patch.object(catalog,"mos",return_value=c),patch.object(wizard,"getpass",return_value="test"),patch("builtins.input",side_effect=answers),patch("builtins.print"):
+            wizard.setup(dict(self.cfg,objects=[],routes=[]))
         saved=json.loads(Path("config.json").read_text())
         self.assertEqual(len(saved["routes"]),5)
         self.assertFalse(saved["enabled"])
-        self.assertEqual([x.args[0] for x in s.meters.call_args_list],[101,202])
+        self.assertEqual([x.args[0] for x in s.meters.call_args_list],[101,202,303,404])
 
     def test_recover(self):
         src,mes=Mock(),Mock()
         src.meters.side_effect=lambda obj:[("",dict(type=dict(number=8),meter_id=obj+4,
             sn=str(obj),unit="kWh",vals=[104,209,303] if obj==101 else [32.1,12.7]))]
         mes.accounts=[dict(nn_ls="B",nm_provider="provider"),dict(nn_ls="A",nm_provider="provider")]
-        mes.history.side_effect=[dict(vl_t1=32,vl_t2=13,vl_t3=None),dict(vl_t1=100,vl_t2=200,vl_t3=300)]
         self.cfg["routes"]=[]
-        with patch.object(wizard,"Saures",return_value=src),patch.object(wizard,"Mes",return_value=mes),patch("builtins.input",return_value="y"),patch("builtins.print"):
+        src.call.return_value={"objects":[{"id":101},{"id":202}]}
+        src.sensors={101:[],202:[]}
+        mes.history.side_effect=[dict(dt_indication="2026-01-01",vl_t1=32,vl_t2=13,vl_t3=None),dict(dt_indication="2026-01-01",vl_t1=100,vl_t2=200,vl_t3=300)]
+        self.cfg["saures"]["password"]=self.cfg["mes"]["password"]="test"
+        with patch.object(catalog,"Saures",return_value=src),patch.object(catalog,"Mes",return_value=mes),patch("builtins.input",return_value="y"),patch("builtins.print"):
             wizard.recover(self.cfg)
         cfg=json.loads(Path("config.json").read_text())
         self.assertEqual([(r["account"],r["indices"]) for r in cfg["routes"]],[("A",[0,1,2]),("B",[0,1])])
@@ -92,13 +101,14 @@ class Integration(unittest.TestCase):
         bridge.validate(self.cfg)
         bridge.save("config.json",self.cfg)
         original=Path("config.json").read_bytes()
-        with patch.object(wizard,"Saures"),patch.object(wizard,"mos",side_effect=bridge.MosRuApiError("QR")),patch("builtins.input",return_value="n"),patch("builtins.print"):
+        self.cfg["saures"]["password"]="test"
+        with patch.object(wizard,"mos",side_effect=bridge.Stop("QR")),patch("builtins.input",return_value="n"),patch("builtins.print"):
             self.assertRaises(bridge.Stop,wizard.setup_mos,self.cfg)
         self.assertEqual(original,Path("config.json").read_bytes())
 
-    def test_two_flats_forbidden(self):
+    def test_two_flats_allowed(self):
         self.cfg["routes"][0]["account"]="OTHER"
-        self.assertRaises(bridge.Stop,bridge.validate,self.cfg)
+        bridge.validate(self.cfg)
 
     def test_qr_http_error(self):
         c=bridge.MosRuClient()
@@ -267,8 +277,9 @@ class UtilityHeat(unittest.TestCase):
         source.meters.return_value=self.meters
         client.list_places.return_value=[self.place]
         client.read_service_counters.return_value=self.data
-        cfg={"objects":[101,202],"routes":[dict(portal="mos",account="P")]}
+        cfg={"objects":[101,202],"routes":[dict(portal="mos",account="P",object=202,meter=12,type=1)]}
         with patch.object(report,"save"):
-            self.assertIn("только чтение",report.check_heat(cfg,source,client))
+            self.assertIn("только чтение",list(report.heat_checks(cfg,source,client))[0][2])
+        source.meters.assert_called_once_with(202)
         client.send_heat.assert_not_called()
         client.send_reading.assert_not_called()

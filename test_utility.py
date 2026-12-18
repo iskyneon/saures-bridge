@@ -87,7 +87,13 @@ class UtilityTests(unittest.TestCase):
         self.assertEqual(req.kwargs["json"],dict(flat="11",payer_code="X",items=[dict(indication=12.123,device_id="HEAT",period="2027-01-31")]))
 
     def test_setup(self):
-        with patch.object(wizard,"Saures",return_value=self.src),patch.object(wizard,"mos",return_value=self.client),patch.object(wizard,"save") as save,patch("builtins.input",side_effect=["n","y"]),patch("builtins.print"):
+        import catalog
+        self.cfg["saures"]["password"]="test"
+        self.src.call.return_value={"objects":[{"id":101},{"id":202}]}
+        self.src.sensors={101:[],202:[]}
+        self.place["address"]="demo"
+        self.client.get_device_info.return_value={}
+        with patch.object(catalog,"Saures",return_value=self.src),patch.object(catalog,"mos",return_value=self.client),patch.object(catalog,"save"),patch.object(catalog.Path,"exists",return_value=True),patch.object(wizard,"save") as save,patch("builtins.input",side_effect=["1","1","y","n","1","1","y","y"]),patch("builtins.print"):
             wizard.setup_heat(self.cfg)
             self.assertEqual(len(self.cfg["routes"]),4)
             wizard.setup_heat(self.cfg)
