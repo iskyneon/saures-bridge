@@ -52,14 +52,18 @@ def configure():
             print("Нужны локальный IPv4 и свободный порт от 1024 до 65535.")
     c=dict(old,ip=host,port=port)
     while True:
-        pwd=getpass.getpass("Пароль admin, минимум 12 символов"+(" [Enter — сохранить]" if old else "")+": ")
+        pwd=getpass.getpass("Пароль admin"+(" [Enter — сохранить]" if old else "")+": ")
         if old and not pwd:
             break
-        if len(pwd)>=12 and pwd==getpass.getpass("Повторите пароль: "):
-            c["salt"]=secrets.token_hex(16)
-            c["hash"]=digest(pwd,c["salt"])
-            break
-        print("Пароли должны совпадать и содержать не менее 12 символов.")
+        if not pwd.strip():
+            print("Введите непустой пароль.")
+            continue
+        if pwd!=getpass.getpass("Повторите пароль: "):
+            print("Пароли не совпадают. Попробуйте ещё раз.")
+            continue
+        c["salt"]=secrets.token_hex(16)
+        c["hash"]=digest(pwd,c["salt"])
+        break
     names=sorted(ips if host=="0.0.0.0" else [host])
     if names!=old.get("names") or not all(Path(p).exists() for p in ("web.key","web.crt")) or subprocess.call(
             ["openssl","x509","-in","web.crt","-noout","-checkend","2592000"],stdout=subprocess.DEVNULL):

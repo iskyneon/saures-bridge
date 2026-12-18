@@ -76,8 +76,8 @@ class Web(unittest.TestCase):
     def test_tls(self):
         import warnings
         from urllib3.exceptions import InsecureRequestWarning
-        secret="test password 123"
-        with patch("webconfig.socket.socket"),patch("builtins.input",side_effect=["127.0.0.1",""],),patch("getpass.getpass",return_value=secret),patch.object(webconfig,"info"),patch("builtins.print"):
+        secret="short7"
+        with patch("webconfig.socket.socket"),patch("builtins.input",side_effect=["127.0.0.1",""],),patch("getpass.getpass",side_effect=["","   ",secret,"typo",secret,secret]),patch.object(webconfig,"info"),patch("builtins.print"):
             webconfig.configure()
         self.assertNotIn(secret,Path("web.json").read_text())
         with panel.Server(("127.0.0.1",0),panel.Handler) as s,warnings.catch_warnings():
