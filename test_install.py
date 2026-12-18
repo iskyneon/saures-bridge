@@ -175,14 +175,41 @@ class Integration(unittest.TestCase):
         c=bridge.MosRuClient()
         c._session=Mock()
         c.try_refresh_acst=Mock(return_value=True)
-        c._session.get.return_value=Mock(status_code=200,url="https://www.mos.ru/services/")
-        c._session.post.return_value=Mock(status_code=200,json=lambda:{"counter":[]})
-        self.assertEqual(c.read_service_counters(dict(flat="1",paycode="AB")),{"counter":[]})
-        c._session.post.assert_called_once()
-        params=c._session.post.call_args.kwargs
+        c._session.get.return_value=Mock(status_code=200,json=lambda:{"devices":[]})
+        self.assertEqual(c.read_service_counters(dict(flat="1",paycode="AB")),{"devices":[]})
+        c._session.get.assert_called_once()
+        params=c._session.get.call_args.kwargs
+        self.assertEqual(c._session.get.call_args.args[0],"https://www.mos.ru/api/utility-meter/v1/device")
         self.assertFalse(params["allow_redirects"])
-        self.assertEqual(params["data"]["ajaxAction"],"getCountersInfo")
+        self.assertEqual(params["params"],{"flat":"1","payer_code":"AB"})
+        c.try_refresh_acst.assert_not_called()
+        c._session.post.assert_not_called()
         c._session.put.assert_not_called()
+
+    def test_device_refresh(self):
+        c=bridge.MosRuClient()
+        c._session=Mock()
+        c.try_refresh_acst=Mock(return_value=True)
+        c._session.get.side_effect=[Mock(status_code=401),Mock(status_code=200,json=lambda:[])]
+        self.assertEqual(c.read_service_counters(dict(flat="1",paycode="AB")),[])
+        c.try_refresh_acst.assert_called_once()
+        c._session.get.side_effect=[Mock(status_code=401),Mock(status_code=401)]
+        self.assertRaises(bridge.MosRuAuthError,c.read_service_counters,dict(flat="1",paycode="AB"))
+        self.assertEqual(c._session.get.call_count,4)
+
+    def test_device_schema(self):
+        from report import device_summary
+        import io
+        data={"devices":[{"number":"example","id":123456789,"token":"private",
+                           "readings":[{"period":"2025-03","value":12.345}]}]}
+        with patch("sys.stdout",new_callable=io.StringIO) as stream:
+            device_summary(data,[{"sn":"example"}])
+        output=stream.getvalue()
+        self.assertIn("по number: 1",output)
+        self.assertIn("$.devices[].readings[]",output)
+        self.assertIn("period:date",output)
+        for word in ("example","123456789","token","private","12.345","2025-03"):
+            self.assertNotIn(word,output)
 
     def test_service_independent(self):
         import report
@@ -190,6 +217,7 @@ class Integration(unittest.TestCase):
         client.list_places.return_value=[dict(user_place_id="PLACE",flat="1",paycode="AB")]
         client._counters_payload.return_value=[]
         client.read_service_counters.return_value={"counter":[]}
+        client.get_session_cookies.return_value={}
         with patch.object(report,"Saures",side_effect=bridge.Stop("failed")),patch.object(report,"mos",return_value=client),patch("builtins.print"):
             self.assertEqual(report.heat(self.cfg),1)
             client.read_service_counters.assert_called_once()

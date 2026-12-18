@@ -30,9 +30,8 @@ _SMS_URL           = "https://login.mos.ru/sps/login/methods/sms"
 _TOTP_PATH         = "/sps/login/methods2/totp"
 _SERVICE_PAGE_URL  = "https://www.mos.ru/services/pokazaniya-vodi-i-tepla/new/"
 
-# ed.mos.ru (Электронный дом) — рабочий API показаний. Прежний
-# www.mos.ru/api/utility-meter/v1 не существует: POST /reading всегда отдавал 404,
-# из-за чего показания годами «отправлялись» вникуда.
+# ED handles the existing water routes. The main service exposes a separate device list.
+_DEVICE_URL = "https://www.mos.ru/api/utility-meter/v1/device"
 _ED_URL          = "https://ed.mos.ru"
 _ED_API          = f"{_ED_URL}/api"
 _ED_COUNTERS     = f"{_ED_API}/efp/counters"
@@ -1026,25 +1025,26 @@ class MosRuClient:
             raise MosRuApiError("Нет подтверждения передачи тепла")
 
     def read_service_counters(self, place):
-        """Read-only legacy PGU request. Do not follow POST redirects."""
-        if not place["flat"] or not place["paycode"]:
+        """Read the selected apartment using the main mos.ru service, without submitting."""
+        if not place.get("flat") or not place.get("paycode"):
             raise MosRuApiError("В профиле нет квартиры или кода плательщика")
-        self.try_refresh_acst()
-        page=self._session.get(_SERVICE_PAGE_URL,timeout=_TIMEOUT)
-        if page.status_code!=200 or urllib.parse.urlsplit(page.url).hostname!="www.mos.ru":
-            raise MosRuApiError(f"Форма mos.ru · HTTP {page.status_code}, проверьте сессию")
-        resp=self._session.post("https://www.mos.ru/pgu/common/ajax/index.php",
-            data={"ajaxModule":"Guis","ajaxAction":"getCountersInfo",
-                  "items[paycode]":place["paycode"],"items[flat]":place["flat"]},
-            headers={"Accept":"application/json","X-Requested-With":"XMLHttpRequest",
-                     "Origin":"https://www.mos.ru","Referer":_SERVICE_PAGE_URL},
-            allow_redirects=False,timeout=_TIMEOUT)
+        for attempt in range(2):
+            resp=self._session.get(
+                _DEVICE_URL,
+                params={"flat":place["flat"],"payer_code":place["paycode"]},
+                headers={"Accept":"*/*","Referer":_SERVICE_PAGE_URL,
+                         "Sec-Fetch-Dest":"empty","Sec-Fetch-Mode":"cors","Sec-Fetch-Site":"same-origin"},
+                allow_redirects=False,timeout=_TIMEOUT)
+            if resp.status_code not in (401,403) and not 300<=resp.status_code<400:
+                break
+            if attempt or not self.try_refresh_acst():
+                raise MosRuAuthError(f"device · HTTP {resp.status_code} · выполните sauresctl login")
         if resp.status_code!=200:
-            raise MosRuApiError(f"getCountersInfo · HTTP {resp.status_code}")
+            raise MosRuApiError(f"device · HTTP {resp.status_code}")
         try:
             payload=resp.json()
         except ValueError:
-            raise MosRuApiError("getCountersInfo · HTTP 200, ответ не JSON")
+            raise MosRuApiError("device · HTTP 200, ответ не JSON")
         if not isinstance(payload,(list,dict)):
-            raise MosRuApiError("getCountersInfo · непредвиденная структура")
+            raise MosRuApiError("device · непредвиденная структура")
         return payload

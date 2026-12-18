@@ -1,4 +1,4 @@
-from bridge import check, Saures, mos, Mes, report
+from bridge import save, check, Saures, mos, Mes, report
 
 def inspect(cfg):
     objects=cfg["objects"]
@@ -67,14 +67,15 @@ def heat(cfg):
         places=[p for p in client.list_places() if p["user_place_id"]==account]
         check(len(places)==1,"Нет однозначной квартиры в профиле")
         data=client.read_service_counters(places[0])
-        print("Услуга mos.ru · getCountersInfo · JSON")
-        heat_summary([data] if isinstance(data,dict) else [{"rows":data}],meters,service=True)
+        save("cookies.json",client.get_session_cookies())
+        print("Услуга mos.ru · GET device · HTTP 200 · JSON")
+        device_summary(data,meters)
     except Exception as e:
         print("Услуга mos.ru ·",report(e))
         failed=True
     return int(failed)
 
-def heat_summary(places,meters,service=False):
+def heat_summary(places,meters):
     matches=set()
     import re
     def norm(s):
@@ -107,10 +108,64 @@ def heat_summary(places,meters,service=False):
                         if norm(sn) and norm(sn)==norm(v):
                             matches.add(i)
                             print(f"Тепло {i} · {path}.{k} ·", "точный номер" if str(sn)==str(v) else "совпало без разделителей")
-    if not service:
-        print("Электронный дом · квартир в ответе",len(places))
+    print("Электронный дом · квартир в ответе",len(places))
     for p in places:
-        print("Поля ответа:" if service else "Поля квартиры:",", ".join(sorted(k for k in p if re.fullmatch("[A-Za-z_]{1,48}",k))))
+        print("Поля квартиры:",", ".join(sorted(k for k in p if re.fullmatch("[A-Za-z_]{1,48}",k))))
         visit(p,"place",0)
     if meters and not matches:
         print("Совпадений номера теплосчётчика нет")
+
+def device_summary(data,meters):
+    """Report only technical keys and types, never raw IDs, serials or session data."""
+    import re
+    def fields(obj):
+        return [k for k in obj if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,40}",k)
+                and not re.search(r"cookie|token|password|session|secret|auth|\d{4}",k,re.I)]
+    def walk(v,path="$",depth=0):
+        if depth>10:
+            return
+        if isinstance(v,dict):
+            if "number" in v and isinstance(v["number"],(str,int)):
+                yield path,v
+            for key in fields(v):
+                yield from walk(v[key],path+"."+key,depth+1)
+        elif isinstance(v,list):
+            for item in v:
+                yield from walk(item,path+"[]",depth+1)
+    def kind(v):
+        if v is None:
+            return "null"
+        if isinstance(v,str):
+            if re.fullmatch(r"\d{4}-\d{2}(-\d{2})?(T.*)?",v):
+                return "date"
+            return "string"
+        if isinstance(v,bool):
+            return "bool"
+        if isinstance(v,(int,float)):
+            return "numeric"
+        return "list" if isinstance(v,list) else "object"
+    def schema(v,path,depth=0):
+        if depth>4:
+            return
+        if isinstance(v,list):
+            print(path,"· записей",len(v))
+            sample=next((x for x in v if isinstance(x,dict)),None)
+            if sample:
+                schema(sample,path+"[]",depth+1)
+        elif isinstance(v,dict):
+            keys=fields(v)
+            print(path,"·",", ".join(k+":"+kind(v[k]) for k in keys))
+            for k in keys:
+                if isinstance(v[k],(list,dict)):
+                    schema(v[k],path+"."+k,depth+1)
+    devices=list(walk(data))
+    print("Объектов с полем number:",len(devices))
+    if not devices:
+        schema(data,"$")
+    for i,m in enumerate(meters,1):
+        sn=str(m.get("sn") or "").strip()
+        hits=[(path,d) for path,d in devices if sn and str(d["number"]).strip()==sn]
+        print(f"Тепло {i} · точных совпадений по number: {len(hits)}")
+        for path,d in hits[:2]:
+            print("ID прибора присутствует:",d.get("id") not in (None,""))
+            schema(d,path)
