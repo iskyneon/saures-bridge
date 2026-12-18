@@ -26,6 +26,10 @@ jobs:
             overview.png
             map.png
             mobile.png
+            object.png
+            plugs.png
+            schedule.png
+            log.png
   release:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: test

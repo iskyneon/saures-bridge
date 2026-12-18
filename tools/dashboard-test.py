@@ -67,7 +67,15 @@ if(document.querySelectorAll("select[data-target]").length!==5||proposal().links
 const tariff=$("select[data-source]");
 tariff.value="1";tariff.dispatchEvent(new Event('change',{bubbles:true}));
 if(proposal().links.find(x=>x.meter===8).indices[0]!==1)throw Error('tariff');
-resetDraft();navigate(location.hash==="#map"?"map":"overview");
+resetDraft();
+const demoTab=location.hash.slice(1);
+if(demoTab==="schedule"){
+ checks=routes.slice(0,3).map((r,i)=>({...r,ok:true,text:"В кабинете уже есть запись за месяц, пропуск · кабинет ["+targets[i].vals.join(", ")+"]"}));
+}
+if(demoTab==="log"){
+ st.journal=targets.map(t=>({...t,period:"2026-03",status:"confirmed"}));
+}
+navigate(Object.hasOwn(names,demoTab)?demoTab:"overview");
 if(document.documentElement.scrollWidth>window.innerWidth+2)throw Error("horizontal overflow");
 document.title="BRIDGE_UI_OK";
 """
