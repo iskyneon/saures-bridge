@@ -19,6 +19,8 @@ def login(cfg, portal, field):
         return
     auth[field]=input(portal+" "+field+": ").strip()
     auth["password"]=getpass("Пароль: ")
+    if portal=="saures":
+        Path("saures-session.json").unlink(missing_ok=True)
     check(auth[field] and auth["password"],"Пустой логин или пароль")
 
 def route(obj,m,portal,account,**extra):

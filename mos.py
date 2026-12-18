@@ -1024,3 +1024,27 @@ class MosRuClient:
                         period=_period_end_of_month()),headers=_XHR_HEADERS)
         if not (data.get("data") or {}).get("result"):
             raise MosRuApiError("Нет подтверждения передачи тепла")
+
+    def read_service_counters(self, place):
+        """Read-only legacy PGU request. Do not follow POST redirects."""
+        if not place["flat"] or not place["paycode"]:
+            raise MosRuApiError("В профиле нет квартиры или кода плательщика")
+        self.try_refresh_acst()
+        page=self._session.get(_SERVICE_PAGE_URL,timeout=_TIMEOUT)
+        if page.status_code!=200 or urllib.parse.urlsplit(page.url).hostname!="www.mos.ru":
+            raise MosRuApiError(f"Форма mos.ru · HTTP {page.status_code}, проверьте сессию")
+        resp=self._session.post("https://www.mos.ru/pgu/common/ajax/index.php",
+            data={"ajaxModule":"Guis","ajaxAction":"getCountersInfo",
+                  "items[paycode]":place["paycode"],"items[flat]":place["flat"]},
+            headers={"Accept":"application/json","X-Requested-With":"XMLHttpRequest",
+                     "Origin":"https://www.mos.ru","Referer":_SERVICE_PAGE_URL},
+            allow_redirects=False,timeout=_TIMEOUT)
+        if resp.status_code!=200:
+            raise MosRuApiError(f"getCountersInfo · HTTP {resp.status_code}")
+        try:
+            payload=resp.json()
+        except ValueError:
+            raise MosRuApiError("getCountersInfo · HTTP 200, ответ не JSON")
+        if not isinstance(payload,(list,dict)):
+            raise MosRuApiError("getCountersInfo · непредвиденная структура")
+        return payload

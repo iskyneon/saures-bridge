@@ -17,4 +17,4 @@ fi
 install -m 644 saures-bridge.timer saures-bridge.service /etc/systemd/system/
 install -m 755 sauresctl /usr/local/bin/
 systemctl daemon-reload
-echo "Конфигурация: $cfg. Для первого запуска: sauresctl setup"
+echo "SAURES Bridge $(cat VERSION) · конфигурация: $cfg"

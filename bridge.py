@@ -37,26 +37,105 @@ def save(path, data):
     tmp.replace(path)
 
 class Saures:
-    def call(self, endpoint, **args):
-        url = "https://api.saures.ru/1.0/" + endpoint
-        if endpoint == "login":
-            r = requests.post(url, data=args, timeout=25, allow_redirects=False)
-        else:
-            r = requests.get(url, params=dict(sid=self.sid, **args), timeout=25, allow_redirects=False)
-        check(r.status_code==200, "SAURES HTTP "+str(r.status_code))
-        j = r.json()
-        check(j["status"]=="ok", "SAURES отклонил "+endpoint)
-        return j["data"]
+    session_file=Path("saures-session.json")
 
-    def __init__(self, cfg):
-        self.sid = self.call("login", **cfg["saures"])["sid"]
-        self.cache = {}
+    def __init__(self,cfg):
+        self.auth=cfg["saures"]
+        self.cache={}
+        self.http=requests.Session()
+        self.sid=None
+        try:
+            d=json.loads(self.session_file.read_text())
+            if d["email"]==self.auth["email"] and 0<=time.time()-d["created"]<890:
+                self.sid=d["sid"]
+        except (FileNotFoundError,ValueError,TypeError,KeyError):
+            pass
+        if not self.sid:
+            self.login()
+
+    def login(self):
+        self.sid=self.call("login",**self.auth)["sid"]
+        save(str(self.session_file),dict(sid=self.sid,email=self.auth["email"],created=time.time()))
+
+    def call(self, endpoint, **args):
+        url="https://api.saures.ru/1.0/"+endpoint
+        stage="SAURES · "+endpoint
+        renewed=False
+        retried=False
+        while True:
+            try:
+                if endpoint=="login":
+                    r=self.http.post(url,data=args,timeout=25,allow_redirects=False)
+                else:
+                    r=self.http.get(url,params=dict(sid=self.sid,**args),timeout=25,allow_redirects=False)
+            except requests.RequestException as exc:
+                if (endpoint!="login" and not retried and
+                    isinstance(exc,(requests.ConnectionError,requests.Timeout)) and
+                    not isinstance(exc,requests.exceptions.SSLError)):
+                    retried=True
+                    time.sleep(10)
+                    continue
+                raise Stop(stage+" · "+network_error(exc)) from exc
+            check(r.status_code==200,stage+" · HTTP "+str(r.status_code))
+            try:
+                j=r.json()
+            except ValueError:
+                raise Stop(stage+" · ответ не JSON")
+            if j.get("status")=="ok":
+                return j["data"]
+            errors={e.get("name") for e in j.get("errors",[]) if isinstance(e,dict)}
+            if endpoint!="login" and "WrongSIDException" in errors and not renewed:
+                renewed=True
+                self.session_file.unlink(missing_ok=True)
+                self.login()
+                continue
+            if "DuplicateRequestException" in errors:
+                if not retried and endpoint!="login":
+                    retried=True
+                    time.sleep(10)
+                    continue
+                raise Stop(stage+" · DuplicateRequestException, слишком частые запросы")
+            raise Stop(stage+" · запрос отклонён")
+
+    def heat_meters(self,obj):
+        # Only diagnostic metadata, never readings used for transmission.
+        path=Path("saures-heat.json")
+        try:
+            d=json.loads(path.read_text())
+            if d["object"]==obj and d["email"]==self.auth["email"] and 0<=time.time()-d["ts"]<120:
+                return d["meters"]
+        except (FileNotFoundError,ValueError,TypeError,KeyError):
+            pass
+        self.meters(obj)
+        return self.heat_meta(obj)
+
+    def heat_meta(self,obj):
+        return [dict(sn=m.get("sn"),unit=m.get("unit"),type=m["type"]["number"],count=len(m.get("vals") or []))
+                for _,m in self.cache[obj] if m["type"]["number"] in (11,13)]
 
     def meters(self, obj):
         if obj not in self.cache:
-            sensors = self.call("object/meters", id=obj)["sensors"]
-            self.cache[obj] = [(s["readout_dt"],m) for s in sensors for m in s["meters"]]
+            sensors=self.call("object/meters",id=obj)["sensors"]
+            self.cache[obj]=[(s["readout_dt"],m) for s in sensors for m in s["meters"]]
+            meta=self.heat_meta(obj)
+            if meta:
+                save("saures-heat.json",dict(ts=time.time(),email=self.auth["email"],object=obj,meters=meta))
         return self.cache[obj]
+
+def network_error(exc):
+    pending=[exc]
+    seen=set()
+    names=[]
+    while pending and len(seen)<20:
+        item=pending.pop()
+        if not isinstance(item,BaseException) or id(item) in seen:
+            continue
+        seen.add(id(item))
+        name=type(item).__name__
+        if name not in names:
+            names.append(name)
+        pending.extend([item.__cause__,item.__context__,getattr(item,"reason",None),*item.args])
+    return " → ".join(names)
 
 def mos(login=False):
     c = MosRuClient()
@@ -225,6 +304,8 @@ def run_route(db, source, client, r, send):
     return "Подтверждено в кабинете"
 
 def report(e):
+    if isinstance(e,requests.RequestException):
+        return network_error(e)
     if isinstance(e,(MosRuApiError,MosRuAuthError)):
         cause=type(e.__cause__).__name__ if e.__cause__ else ""
         return f"{type(e).__name__} · {e} {cause}".strip()

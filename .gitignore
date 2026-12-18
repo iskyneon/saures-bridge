@@ -11,3 +11,6 @@ cookies*.json
 .venv/
 state/
 notify.txt
+saures-session.json
+saures-heat.json
+*.har

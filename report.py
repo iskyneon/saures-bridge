@@ -39,18 +39,43 @@ def inspect(cfg):
         print("МЭС",report(e))
 
 def heat(cfg):
-    """Read selected apartment only. Never print raw profile/serial or readings."""
+    """Diagnose both portal views. No reading is ever submitted."""
     accounts={r["account"] for r in cfg["routes"] if r["portal"]=="mos"}
     check(len(accounts)==1,"Сначала привяжите квартиру через setup-mos")
-    source=Saures(cfg)
-    meters=[m for _,m in source.meters(cfg["objects"][0]) if m["type"]["number"] in (11,13)]
-    for i,m in enumerate(meters,1):
-        print(f"SAURES · тепло {i} · тип {m['type']['number']} · {m['unit']} · параметров {len(m['vals'])}")
-    check(meters,"Нет тепловых приборов SAURES типа 11 или 13")
-    places=mos()._counters_payload(next(iter(accounts)))
-    heat_summary(places,meters)
+    account=next(iter(accounts))
+    meters=[]
+    failed=False
+    try:
+        meters=Saures(cfg).heat_meters(cfg["objects"][0])
+        for i,m in enumerate(meters,1):
+            print(f"SAURES · тепло {i} · тип {m['type']} · {m['unit']} · параметров {m['count']}")
+        check(meters,"Нет тепловых приборов SAURES типа 11 или 13")
+    except Exception as e:
+        print("Источник ·",report(e))
+        failed=True
+    try:
+        client=mos()
+    except Exception as e:
+        print("Вход mos.ru ·",report(e))
+        return 1
+    try:
+        heat_summary(client._counters_payload(account),meters)
+    except Exception as e:
+        print("Электронный дом ·",report(e))
+        failed=True
+    try:
+        places=[p for p in client.list_places() if p["user_place_id"]==account]
+        check(len(places)==1,"Нет однозначной квартиры в профиле")
+        data=client.read_service_counters(places[0])
+        print("Услуга mos.ru · getCountersInfo · JSON")
+        heat_summary([data] if isinstance(data,dict) else [{"rows":data}],meters,service=True)
+    except Exception as e:
+        print("Услуга mos.ru ·",report(e))
+        failed=True
+    return int(failed)
 
-def heat_summary(places,meters):
+def heat_summary(places,meters,service=False):
+    matches=set()
     import re
     def norm(s):
         return re.sub(r"[\s.№‐‑–—-]","",str(s or "")).upper()
@@ -80,8 +105,12 @@ def heat_summary(places,meters):
                     for i,m in enumerate(meters,1):
                         sn=m.get("sn")
                         if norm(sn) and norm(sn)==norm(v):
+                            matches.add(i)
                             print(f"Тепло {i} · {path}.{k} ·", "точный номер" if str(sn)==str(v) else "совпало без разделителей")
-    print("mos.ru · квартир в ответе",len(places))
+    if not service:
+        print("Электронный дом · квартир в ответе",len(places))
     for p in places:
-        print("Поля квартиры:",", ".join(sorted(k for k in p if re.fullmatch("[A-Za-z_]{1,48}",k))))
+        print("Поля ответа:" if service else "Поля квартиры:",", ".join(sorted(k for k in p if re.fullmatch("[A-Za-z_]{1,48}",k))))
         visit(p,"place",0)
+    if meters and not matches:
+        print("Совпадений номера теплосчётчика нет")

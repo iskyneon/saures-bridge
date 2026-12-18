@@ -133,3 +133,63 @@ class Integration(unittest.TestCase):
         self.assertEqual(client._request_json.call_args.kwargs["params"]["indication"],"34.567")
         self.assertRaises(bridge.MosRuApiError,client.send_reading,"P","C","34.5678")
         client._request_json.assert_called_once()
+
+    def test_saures_reuse_and_expiry(self):
+        def answer(data):
+            return Mock(status_code=200,json=lambda:dict(status="ok",data=data))
+        with patch("bridge.requests.Session") as session:
+            http=session.return_value
+            http.post.side_effect=[answer({"sid":"A"}),answer({"sid":"B"})]
+            http.get.side_effect=[Mock(status_code=200,json=lambda:dict(status="bad",errors=[{"name":"WrongSIDException"}])),answer({"objects":[]})]
+            bridge.Saures(self.cfg)
+            src=bridge.Saures(self.cfg)
+            self.assertEqual(http.post.call_count,1)
+            src.call("user/objects")
+            self.assertEqual(http.post.call_count,2)
+            self.assertEqual(http.get.call_args.kwargs["params"]["sid"],"B")
+
+    def test_duplicate_and_meta(self):
+        with patch("bridge.requests.Session") as session,patch("bridge.time.sleep") as wait:
+            http=session.return_value
+            http.post.return_value=Mock(status_code=200,json=lambda:dict(status="ok",data={"sid":"A"}))
+            sensor=dict(readout_dt="today",meters=[dict(sn="sample",unit="Гкал",type=dict(number=13),vals=[12.123])])
+            http.get.side_effect=[Mock(status_code=200,json=lambda:dict(status="bad",errors=[{"name":"DuplicateRequestException"}])),Mock(status_code=200,json=lambda:dict(status="ok",data={"sensors":[sensor]}))]
+            bridge.Saures(self.cfg).meters(101)
+            result=bridge.Saures(self.cfg).heat_meters(101)
+            self.assertEqual(result[0]["count"],1)
+            self.assertNotIn("vals",result[0])
+            self.assertEqual(http.get.call_count,2)
+            wait.assert_called_once_with(10)
+
+    def test_saures_no_leaks(self):
+        with patch("bridge.requests.Session") as session:
+            session.return_value.post.side_effect=bridge.requests.ConnectionError("SECRET",ConnectionResetError("PRIVATE"))
+            with self.assertRaises(bridge.Stop) as exc:
+                bridge.Saures(self.cfg)
+            self.assertIn("SAURES · login",str(exc.exception))
+            self.assertIn("ConnectionResetError",str(exc.exception))
+            self.assertNotIn("PRIVATE",str(exc.exception))
+            self.assertNotIn("SECRET",str(exc.exception))
+
+    def test_service_read(self):
+        c=bridge.MosRuClient()
+        c._session=Mock()
+        c.try_refresh_acst=Mock(return_value=True)
+        c._session.get.return_value=Mock(status_code=200,url="https://www.mos.ru/services/")
+        c._session.post.return_value=Mock(status_code=200,json=lambda:{"counter":[]})
+        self.assertEqual(c.read_service_counters(dict(flat="1",paycode="AB")),{"counter":[]})
+        c._session.post.assert_called_once()
+        params=c._session.post.call_args.kwargs
+        self.assertFalse(params["allow_redirects"])
+        self.assertEqual(params["data"]["ajaxAction"],"getCountersInfo")
+        c._session.put.assert_not_called()
+
+    def test_service_independent(self):
+        import report
+        client=Mock()
+        client.list_places.return_value=[dict(user_place_id="PLACE",flat="1",paycode="AB")]
+        client._counters_payload.return_value=[]
+        client.read_service_counters.return_value={"counter":[]}
+        with patch.object(report,"Saures",side_effect=bridge.Stop("failed")),patch.object(report,"mos",return_value=client),patch("builtins.print"):
+            self.assertEqual(report.heat(self.cfg),1)
+            client.read_service_counters.assert_called_once()
