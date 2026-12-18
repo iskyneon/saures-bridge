@@ -47,8 +47,8 @@ script+='\nst='+json.dumps(state)+';cat='+json.dumps(snap)+';selected=1;$("#shel
 script+="""
 const brand="Saures Bridge";
 if(!document.title.startsWith(brand)||$("#auth .brand").textContent.trim()!==brand||!$("#footer").textContent.includes(brand))throw Error("branding");
-const heading=$("header .brand");
-if(heading.textContent.trim()!==brand||parseFloat(getComputedStyle(heading).fontSize)<14||!heading.offsetWidth||$("#logout").getBoundingClientRect().right>innerWidth)throw Error("header");
+const brandElement=$("header .brand");
+if(brandElement.textContent.trim()!==brand||parseFloat(getComputedStyle(brandElement).fontSize)<14||!brandElement.offsetWidth||$("#logout").getBoundingClientRect().right>innerWidth)throw Error("header");
 if(document.querySelectorAll(".tile").length!==4)throw Error('cards');
 for(const tab of Object.keys(names)){
  navigate(tab);
