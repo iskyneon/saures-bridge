@@ -19,7 +19,7 @@ class Tests(unittest.TestCase):
                sn=r["sn"],unit=r["unit"],vals=[23.745]*r["count"])
         self.s.meters.return_value=[(now().isoformat(),m)]
         self.c.get_device_info.side_effect=[{r.get("counter"):dict(number=r["sn"],type=r.get("kind"),readonly=False,
-             reading_period=dt,current_reading=v)} for dt,v in [(self.old,22),(now().date().isoformat(),23.745 if i==2 else 23)]]
+             reading_period=dt,current_reading=v)} for dt,v in [(self.old,22),(now().date().isoformat(),23.745)]]
         return r
 
     def go(self,r,send=True):
@@ -42,7 +42,17 @@ class Tests(unittest.TestCase):
         r=self.setup_route(1)
         self.go(r)
         self.go(r)
-        self.c.send_reading.assert_called_once_with("PLACE","HOT",23)
+        self.c.send_reading.assert_called_once_with("PLACE","HOT","23.745")
+
+    def test_current_water_month(self):
+        r=self.setup_route(0)
+        self.c.get_device_info.side_effect=None
+        self.c.get_device_info.return_value={"COLD":dict(number=r["sn"],type=r["kind"],
+            readonly=True,reading_period=now().date().isoformat(),current_reading=23.321)}
+        result=self.go(r,False)
+        self.assertIn("23.745",result)
+        self.assertNotIn("ниже",result)
+        self.c.send_reading.assert_not_called()
 
     def test_heat(self):
         r=self.setup_route(2)

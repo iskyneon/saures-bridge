@@ -63,7 +63,7 @@ class Integration(unittest.TestCase):
         c=Mock()
         c.list_places.return_value=[dict(user_place_id="P")]
         c.get_device_info.return_value={r["counter"]:dict(number=r["sn"],type=r["kind"],current_reading=1) for r in self.cfg["routes"][:3]}
-        answers=["email","1","1","login","д","1","д","д","д","Гкал","1","1","0,1,2","1","1","д"]
+        answers=["email","1","1","login","y","1","y","y","y","y","1","1","0,1,2","1","1","y"]
         with patch.object(wizard,"Saures",return_value=s),patch.object(wizard,"Mes",return_value=m),patch.object(wizard,"mos",return_value=c),patch.object(wizard,"getpass",return_value="test"),patch("builtins.input",side_effect=answers),patch("builtins.print"):
             wizard.setup(dict(self.cfg))
         saved=json.loads(Path("config.json").read_text())
@@ -78,7 +78,7 @@ class Integration(unittest.TestCase):
         mes.accounts=[dict(nn_ls="B",nm_provider="provider"),dict(nn_ls="A",nm_provider="provider")]
         mes.history.side_effect=[dict(vl_t1=32,vl_t2=13,vl_t3=None),dict(vl_t1=100,vl_t2=200,vl_t3=300)]
         self.cfg["routes"]=[]
-        with patch.object(wizard,"Saures",return_value=src),patch.object(wizard,"Mes",return_value=mes),patch("builtins.input",return_value="д"),patch("builtins.print"):
+        with patch.object(wizard,"Saures",return_value=src),patch.object(wizard,"Mes",return_value=mes),patch("builtins.input",return_value="y"),patch("builtins.print"):
             wizard.recover(self.cfg)
         cfg=json.loads(Path("config.json").read_text())
         self.assertEqual([(r["account"],r["indices"]) for r in cfg["routes"]],[("A",[0,1,2]),("B",[0,1])])
@@ -91,7 +91,7 @@ class Integration(unittest.TestCase):
         bridge.validate(self.cfg)
         bridge.save("config.json",self.cfg)
         original=Path("config.json").read_bytes()
-        with patch.object(wizard,"Saures"),patch.object(wizard,"mos",side_effect=bridge.MosRuApiError("QR")),patch("builtins.input",return_value="н"),patch("builtins.print"):
+        with patch.object(wizard,"Saures"),patch.object(wizard,"mos",side_effect=bridge.MosRuApiError("QR")),patch("builtins.input",return_value="n"),patch("builtins.print"):
             self.assertRaises(bridge.Stop,wizard.setup_mos,self.cfg)
         self.assertEqual(original,Path("config.json").read_bytes())
 
@@ -106,3 +106,30 @@ class Integration(unittest.TestCase):
         with self.assertRaises(bridge.MosRuApiError) as error:
             c.start_qr_session()
         self.assertIn("HTTP 403",bridge.report(error.exception))
+
+    def test_prompts(self):
+        with patch("builtins.input",side_effect=["", "", "Y", "n", "?", " y "]),patch("builtins.print"):
+            self.assertFalse(bridge.confirm("test"))
+            self.assertTrue(bridge.confirm("test",default=True))
+            self.assertTrue(bridge.confirm("test"))
+            self.assertFalse(bridge.confirm("test",default=True))
+            self.assertTrue(bridge.confirm("test"))
+
+    def test_heat_summary(self):
+        from report import heat_summary
+        import io
+        with patch("sys.stdout",new_callable=io.StringIO) as stream:
+            heat_summary([{"address":"private","heatCounters":[{"num":"12-987","counterId":"secret","typeName":"Отопление"}]}],[{"sn":"12987"}])
+            result=stream.getvalue()
+        self.assertIn("heatCounters[].num",result)
+        self.assertIn("без разделителей",result)
+        for word in ("secret","private","12-987","12987"):
+            self.assertNotIn(word,result)
+
+    def test_water_request(self):
+        client=bridge.MosRuClient()
+        client._request_json=Mock(return_value={"data":{"result":True}})
+        client.send_reading("P","C","34.567")
+        self.assertEqual(client._request_json.call_args.kwargs["params"]["indication"],"34.567")
+        self.assertRaises(bridge.MosRuApiError,client.send_reading,"P","C","34.5678")
+        client._request_json.assert_called_once()

@@ -1,7 +1,7 @@
 """Interactive mapping. No portal writes."""
 from getpass import getpass
 from pathlib import Path
-from bridge import Saures, Mes, mos, save, validate, check, report
+from bridge import confirm, Saures, Mes, mos, save, validate, check, report
 
 def select(title, items, label):
     print("\n"+title)
@@ -15,7 +15,7 @@ def select(title, items, label):
 
 def login(cfg, portal, field):
     auth=cfg[portal]
-    if auth.get(field) and auth.get("password") and input(f"{portal}: оставить текущий вход? [Д/н] ").lower()!="н":
+    if auth.get(field) and auth.get("password") and confirm(f"{portal}: оставить текущий вход?", default=True):
         return
     auth[field]=input(portal+" "+field+": ").strip()
     auth["password"]=getpass("Пароль: ")
@@ -46,7 +46,7 @@ def setup(cfg):
         ids.append(o["id"])
     cfg.update(objects=ids,enabled=False,routes=[])
     login(cfg,"mes","login")
-    if input("Сохранить входы и выбор объектов для диагностики, заменив старые привязки? [д/Н] ").lower()!="д":
+    if not confirm("Сохранить входы и выбор объектов для диагностики, заменив старые привязки?"):
         return
     if not existing:
         save("config.json",cfg)
@@ -69,7 +69,7 @@ def finish(cfg,routes):
     validate(cfg)
     for r in routes:
         print("Объект",ids.index(r["object"])+1,r["sn"],r["indices"],"→",r["portal"],r["account"],r.get("kind",""))
-    if input("Сохранить эти привязки без включения отправки? [д/Н] ").lower()=="д":
+    if confirm("Сохранить эти привязки без включения отправки?"):
         save("config.json",cfg)
         print("Сохранено. Выполните sauresctl check")
 
@@ -80,7 +80,7 @@ def water_routes(ids,meters):
             c=mos() if Path("cookies.json").exists() else mos(True)
         except Exception as exc:
             print("mos.ru:",report(exc))
-            if input("Повторить вход по QR? [д/Н] ").lower()!="д":
+            if not confirm("Повторить вход по QR?"):
                 raise
             c=mos(True)
         place=select("Квартира первого объекта на mos.ru",c.list_places(),lambda p:str(p))
@@ -98,10 +98,12 @@ def water_routes(ids,meters):
                 continue
             k,d=hits[0]
             print(m["type"]["name"],m["sn"],m["vals"],m["unit"],"→ mos.ru",d["type"],d["current_reading"])
-            if input("Тип, номер и единицы совпадают? [д/Н] ").lower()=="д":
+            if confirm("Тип, номер и единицы совпадают?"):
                 r=route(ids[0],m,"mos",acc,counter=k,kind=d["type"])
                 if typ==13:
-                    r["heat_verified"]=input("Экспериментальная передача. Для подтверждения единиц введите Гкал: ")=="Гкал"
+                    if not confirm("Экспериментальная передача тепла. Оба кабинета используют Гкал?"):
+                        continue
+                    r["heat_verified"]=True
                 routes.append(r)
     except Exception as e:
         print("mos.ru:",report(e))

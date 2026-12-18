@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import calendar
 import logging
-import math
+from decimal import Decimal, InvalidOperation
 import re
 import time
 import urllib.parse
@@ -134,11 +134,15 @@ def trusted_url(value: str, *, qr: bool = False) -> str:
     return value
 
 
-def normalized_reading(value: float) -> int:
-    """Validate before integer rounding and before any destructive operation."""
-    if not math.isfinite(value) or value < 0 or value > 1_000_000_000:
-        raise MosRuApiError('Недопустимое показание счётчика')
-    return int(round(value))
+def normalized_reading(value) -> str:
+    """Preserve litres in both dry runs and the actual request."""
+    try:
+        v=Decimal(str(value))
+        if v.is_finite() and 0<=v<10**9 and v==v.quantize(Decimal("0.001")):
+            return format(v,".3f")
+    except InvalidOperation:
+        pass
+    raise MosRuApiError("Проверьте м³ и точность до литра")
 
 
 class MosRuSession(requests.Session):
@@ -983,14 +987,14 @@ class MosRuClient:
         self,
         user_place_id: str,
         counter_id: str,
-        value_m3: float,
+        value_m3: str | float,
         period: str | None = None,
     ) -> dict:
         """Передать показание счётчика (в м³).
 
         period — конец расчётного месяца (YYYY-MM-DD), как ждёт портал; по
         умолчанию последний день текущего месяца.
-        Значение уходит целым числом: портал принимает только целые м³.
+        Передаём м³ с точностью до литра. Проверка приёма выполняется чтением.
 
         Raises:
             MosRuAlreadySubmittedError: за этот период показание уже внесено.

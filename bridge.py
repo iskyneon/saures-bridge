@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from decimal import Decimal
 import requests
-from mos import MosRuClient, MosRuApiError, MosRuAuthError
+from mos import normalized_reading, MosRuClient, MosRuApiError, MosRuAuthError
 
 TZ = ZoneInfo("Europe/Moscow")
 def now():
@@ -16,6 +16,15 @@ class Stop(Exception):
 def check(ok, msg):
     if not ok:
         raise Stop(msg)
+
+def confirm(question, default=False):
+    while True:
+        reply=input(question+(" [Y/n] " if default else " [y/N] ")).strip().lower()
+        if not reply:
+            return default
+        if reply in ("y","n"):
+            return reply=="y"
+        print("Введите y или n.")
 
 def only(rows):
     rows = list(rows)
@@ -130,6 +139,9 @@ def values(route, meters):
     check(len(raw)==route["count"],"Изменилось число параметров")
     vals = [Decimal(str(raw[i])) for i in route["indices"]]
     check(all(0<=v<10**9 for v in vals),"Недопустимое значение")
+    if route["type"] in (1,2):
+        check(route["unit"].lower() in ("м³","м3","m³","m3"),"Нужны м³")
+        return [normalized_reading(v) for v in vals]
     if route["type"]==13:
         check(route["unit"].lower()=="гкал","Нужны Гкал")
         return [format(v,"f") for v in vals]
@@ -184,10 +196,11 @@ def run_route(db, source, client, r, send):
     prior=[Decimal(str(v)) for v in old]
     if row:
         raise Stop("Неясный результат прошлой попытки. Сверьте журнал и кабинет")
+    display="["+", ".join(map(str,vals))+"]"
     if prev==month:
         note="В кабинете уже есть запись за месяц, пропуск"
         if not send:
-            note+=f" · кабинет {old} · расчёт {vals}"
+            note+=f" · кабинет {old} · расчёт {display}"
             if any(Decimal(v)<p for v,p in zip(vals,prior)):
                 note+=" · показание ниже принятого, проверьте перед следующим периодом"
         return note
@@ -195,7 +208,7 @@ def run_route(db, source, client, r, send):
     check(not locked,"Приём закрыт")
     check(all(0<=Decimal(v)-p<=r["limit"] for v,p in zip(vals,prior)),"Расход отрицательный или выше лимита")
     if not send:
-        return f"Проверка {old} → {vals}"
+        return f"Проверка {old} → {display}"
     if r["type"]==13:
         check(r.get("heat_verified") is True,"Тепло выключено до сверки прибора и единиц")
     with db:
@@ -251,6 +264,9 @@ def main(cmd):
             from notifications import notify
             notify(["Проверка уведомлений SAURES Bridge"])
         return
+    if cmd=="heat":
+        from report import heat
+        return heat(cfg)
     if cmd=="report":
         from report import inspect
         return inspect(cfg)
@@ -278,7 +294,7 @@ def main(cmd):
             except Exception as e:
                 print(report(e))
         return
-    check(cmd in ("check","send","enable"),"setup | recover | setup-mos | source | login | mos | mes | check | report | enable | pause | send | notify | web | version")
+    check(cmd in ("check","send","enable"),"setup | recover | setup-mos | heat | source | login | mos | mes | check | report | enable | pause | send | notify | web | version")
     validate(cfg)
     if cmd=="send":
         check(cfg["enabled"] is True,"Отправка выключена")
@@ -301,7 +317,7 @@ def main(cmd):
             emit(f"{i} {p} · {report(e)}")
     if cmd=="enable" and not failed:
         check(all(r.get("heat_verified") is True for r in cfg["routes"] if r["type"]==13),"Не подтверждены единицы тепла")
-        if input("Разрешить реальную передачу перечисленных приборов? Введите ДА: ")=="ДА":
+        if confirm("Разрешить реальную передачу перечисленных приборов?"):
             cfg["enabled"]=True
             save("config.json",cfg)
             print("Разрешено. Для расписания: systemctl enable --now saures-bridge.timer")
