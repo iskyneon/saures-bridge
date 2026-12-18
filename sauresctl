@@ -2,4 +2,27 @@
 set -eu
 if [ "${1:-}" = update ]; then exec bash /opt/saures-bridge/bootstrap.sh; fi
 cd /var/lib/saures-bridge
+case "${1:-}" in
+  web-setup)
+    active=0
+    if systemctl is-active --quiet saures-bridge-web.service; then
+      active=1
+      systemctl stop saures-bridge-web.service
+    fi
+    if ! runuser -u saures-bridge -- /usr/bin/python3 -B /opt/saures-bridge/webconfig.py setup; then
+      if [ "$active" = 1 ]; then systemctl start saures-bridge-web.service; fi
+      exit 1
+    fi
+    systemctl enable --now saures-bridge-web.service
+    if ! systemctl is-active --quiet saures-bridge.timer; then
+        printf "Запустить таймер? Если отправка разрешена, возможен запуск сразу. [y/N] "
+        read -r answer || answer=n
+        case "$answer" in y|Y) systemctl enable --now saures-bridge.timer;; esac
+    fi
+    exit 0;;
+  web)
+    runuser -u saures-bridge -- /usr/bin/python3 -B /opt/saures-bridge/webconfig.py info
+    systemctl is-active saures-bridge-web.service
+    exit 0;;
+esac
 exec runuser -u saures-bridge -- /usr/bin/python3 -B /opt/saures-bridge/bridge.py "$@"

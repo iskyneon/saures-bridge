@@ -42,6 +42,7 @@ class Saures:
     def __init__(self,cfg):
         self.auth=cfg["saures"]
         self.cache={}
+        self.sensors={}
         self.http=requests.Session()
         self.sid=None
         try:
@@ -116,6 +117,7 @@ class Saures:
     def meters(self, obj):
         if obj not in self.cache:
             sensors=self.call("object/meters",id=obj)["sensors"]
+            self.sensors[obj]=sensors
             self.cache[obj]=[(s["readout_dt"],m) for s in sensors for m in s["meters"]]
             meta=self.heat_meta(obj)
             if meta:
@@ -354,9 +356,6 @@ def report(e):
 def main(cmd):
     os.environ["TZ"]="Europe/Moscow"
     time.tzset()
-    if cmd=="web":
-        from panel import serve
-        return serve()
     if cmd=="version":
         print(Path(__file__).with_name("VERSION").read_text().strip())
         return

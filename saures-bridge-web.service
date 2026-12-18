@@ -1,0 +1,23 @@
+[Unit]
+Description=Meter Bridge HTTPS dashboard
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/saures-bridge/web.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=saures-bridge
+WorkingDirectory=/var/lib/saures-bridge
+ExecStart=/usr/bin/python3 -B /opt/saures-bridge/panel.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=/var/lib/saures-bridge
+
+[Install]
+WantedBy=multi-user.target

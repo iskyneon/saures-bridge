@@ -19,9 +19,10 @@ class Integration(unittest.TestCase):
         self.cfg["saures"]["password"]="NEVER_RENDER"
         self.cfg["routes"][0]["sn"]="<script>"
         bridge.save("config.json",self.cfg)
-        html=panel.render()
+        html=(ROOT/"dashboard.html").read_text()
         self.assertNotIn("NEVER_RENDER",html)
-        self.assertIn("&lt;script&gt;",html)
+        self.assertNotIn("<script>",html)
+        self.assertNotIn("NEVER_RENDER",json.dumps(panel.catalog.public_routes(self.cfg)))
         self.assertNotIn("LS1",html)
 
     def test_cli_pause(self):
@@ -44,7 +45,7 @@ class Integration(unittest.TestCase):
             subprocess.run(["bash","-ec",script],cwd=ROOT,check=True)
         install()
         state=dest/"var/lib/saures-bridge"
-        for name in ("config.json","cookies.json","journal.db","notify.txt"):
+        for name in ("config.json","cookies.json","journal.db","notify.txt","web.json","web.key","web.crt"):
             (state/name).write_text("unchanged")
         install()
         for file in state.iterdir():

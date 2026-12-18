@@ -14,3 +14,6 @@ notify.txt
 saures-session.json
 saures-heat.json
 *.har
+web.json
+web.key
+web.crt
